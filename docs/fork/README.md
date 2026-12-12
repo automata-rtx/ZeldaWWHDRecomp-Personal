@@ -3,6 +3,8 @@
 Fork of [ZeldaWWHDRecomp/ZeldaWWHDRecomp](https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp)
 (`automata-rtx/ZeldaWWHDRecomp-Personal`). Target: Windows, Vulkan renderer, **decomp build**, NVIDIA RTX.
 
+Building and running the dev install: [build.md](build.md).
+
 Each feature gets its own doc in this folder (`docs/fork/<feature>.md`) once work starts on it:
 what was changed, where the hooks are, how to test it, and what is left.
 
