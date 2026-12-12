@@ -1,0 +1,2 @@
+# Fork: shell scripts must keep LF line endings (CRLF breaks them in Git Bash)
+*.sh text eol=lf
