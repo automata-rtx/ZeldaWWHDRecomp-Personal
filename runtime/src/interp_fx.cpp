@@ -58,6 +58,7 @@
 #include "t60/t60.h"  // (t60::tick30: WWHD_T60_PTCL_TRACE)
 #include "t60/t60_draw.h"  // (t60::draw::words_owns)
 #endif
+#include "fork/sea_sky_t60.h"  // FORK: sea and sky under true logic (docs/fork/hfr-sky-sea.md F1-F3)
 
 namespace interp {
 bool enabled();
@@ -376,6 +377,7 @@ struct SeaRec {
     std::vector<uint32_t> h;
 } g_sea;
 bool g_sea_scroll_half = false;  // the next PSMTXTrans from the sea material setup gets the halfway scroll
+uint32_t g_sea_scroll_mtx = 0;  // FORK: F1, that call's matrix (fork/sea_sky_t60.h)
 }  // namespace
 
 namespace {
@@ -2181,6 +2183,12 @@ extern "C" void hook_0246C5E8(Cpu* c) {
     cheapib::s2_sea_fill(pk);  // (cheapib stage 2: the logic pass's buffer noted for the replayed passes)
 #endif
     uint32_t tab = ld32(pk + kSeaHeights);
+    fork::sea_sky::SeaWords fork_sea;  // FORK: F2, under true logic the grid is drawn at W, no blend (fork/sea_sky_t60.h)
+    if (tab && fork::sea_sky::sea_begin(tab, pk + kSeaMinX, kSeaCells, fork_sea)) {  // FORK
+        f_0246C5E8_orig(c);  // FORK
+        fork::sea_sky::sea_end(fork_sea);  // FORK
+        return;  // FORK
+    }  // FORK
     if (!on(2) || !tab) {
         f_0246C5E8_orig(c);
         return;
@@ -2241,6 +2249,8 @@ extern "C" void hook_0246C7C8(Cpu* c) {
         st16(pk + kSeaScroll, (uint16_t)(v <= 0 ? 300 : v - 1));
     }
     g_sea_scroll_half = on(2) && halfway();
+    const uint32_t fork_mat = fork::sea_sky::on() ? ld32(pk + fork::sea_sky::kSeaMaterial) : 0;  // FORK: F1
+    g_sea_scroll_mtx = fork_mat ? fork_mat + fork::sea_sky::kScrollMtx : 0;  // FORK
     f_0246C7C8_orig(c);
     g_sea_scroll_half = false;
 }
@@ -2271,7 +2281,7 @@ extern "C" void hook_0246BD4C(Cpu* c) {
 
 // PSMTXTrans(m, x, y, z): the sea's scroll translation, (1-t) of a step back on blended frames
 extern "C" void hook_028E93CC(Cpu* c) {
-    if (g_sea_scroll_half && c->lr == GC(0x0246C958)) {
+    if (g_sea_scroll_half && (c->lr == GC(0x0246C958) || (g_sea_scroll_mtx && c->r[3] == g_sea_scroll_mtx))) {  // FORK: F1, or by its matrix
         static int tr = trace_left(3);
         double y = c->f[2].ps0 - (1.0 - (double)interp::pass_t()) / 300.0;  // (0.5 / 300 at 60 fps)
         if (tr) {
@@ -2596,7 +2606,7 @@ extern "C" void hook_0247255C(Cpu* c) {
 // animation of lambert121): its second scroll starts from the exact value again.
 namespace {
 struct SkyTouch { uint32_t addr; bool blended; float exact; };
-struct SkyDraw { bool active = false; float speed = 0; std::vector<SkyTouch> touched; };
+struct SkyDraw { bool active = false; float speed = 0; std::vector<SkyTouch> touched; bool fork_stepped = false; /* FORK: F3 */ };
 SkyDraw g_sky;
 struct SkyRec { uint64_t record = ~0ull; float value = 0; };
 std::unordered_map<uint32_t, SkyRec> g_sky_rec;
@@ -2604,8 +2614,11 @@ std::unordered_map<uint32_t, SkyRec> g_sky_rec;
 extern "C" void f_024D1D44_orig(Cpu*);
 extern "C" void f_024D1C44_orig(Cpu*);
 extern "C" void hook_024D1D44(Cpu* c) {
+    const float fork_k = fork::sea_sky::cloud_step_scale(c->r[3]);  // FORK: F3, a step's share of the scroll (fork/sea_sky_t60.h)
+    if (fork_k > 0.0f) stf32(c->r[3] + 0x3C8, (float)ldf32(c->r[3] + 0x3C8) * fork_k);  // FORK
     if (!on(32) || interp::in_execute()) { f_024D1D44_orig(c); return; }
     g_sky.active = true;
+    g_sky.fork_stepped = fork_k > 0.0f;  // FORK: no logic-pass blend then
     g_sky.speed = (float)ldf32(c->r[3] + 0x3C8);
     g_sky.touched.clear();
     f_024D1D44_orig(c);
@@ -2632,7 +2645,7 @@ extern "C" void hook_024D1C44(Cpu* c) {
     }
     e->blended = false;
     e->exact = (float)ldf32(v);
-    if (!interp::logic_pass() || !halfway()) return;
+    if (!interp::logic_pass() || !halfway() || g_sky.fork_stepped) return;  // FORK: g_sky.fork_stepped (F3)
     auto it = g_sky_rec.find(v);
     if (it == g_sky_rec.end() || it->second.record != interp::hold_pass_count()) return;
     const float cur = e->exact, prev = interp::fade::unwrap_near(it->second.value, cur, 1.0f);

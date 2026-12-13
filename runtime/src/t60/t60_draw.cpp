@@ -21,6 +21,7 @@
 #include "t60/t60_draw_carrypic.h"
 #include "t60/t60_draw_attachpic.h"
 #include "t60/t60_world.h"
+#include "fork/cam_release.h"  // FORK: camera release tail (docs/fork/hfr-sky-sea.md F8)
 
 // the decompiled rate gate's table (f_pc/f_pc_executor.cpp, game build only; the runtime-only decomp build has no game
 // units: nothing is converted there)
@@ -231,6 +232,7 @@ struct CamHist {
     // step after it, 0 then)
     double rot_stamp = -1.0;
     float rot_w = 0.0f;
+    fork::cam_release::State rel;  // FORK: the release tail (fork/cam_release.h)
     // held event-camera steps, part 2: the newest step's camera as executed (kept in `steps` or not; rot_newest reads it)
     double newest_time = -1.0;
     interp::camera::CamState newest{};
@@ -953,7 +955,8 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
     // (held event-camera steps: a held step before the tick30 step is not kept; part 2: no step before the tick30 step is)
     const bool earlier = !g_cam_held_nc && std::fabs(time - std::round(time)) > hist::kEps && !h.steps.empty() &&
                          h.steps.back().first < time - hist::kEps;
-    const bool turning = earlier && !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player());
+    const bool turning = earlier && !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player() ||
+                                                           (fork::cam_release::on() && h.rel.tail));  // FORK: the tail keeps the turned form
     const bool held = earlier && ((!g_cam_frameend_nc && !turning) || (!shake.on && !h.steps.back().second.k.on &&
                                                                        same_cam(h.steps.back().second.s, cur)));
     if (!held) hist::stamp(h.steps, time, CamStep{cur, shake});
@@ -982,7 +985,10 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         const double tn = own ? h.newest_time : h.steps.back().first;
         if (tn != h.rot_stamp) {  // once per new step: the episode weight of this newest step
             h.rot_stamp = tn;
-            h.rot_w = rot_manual_now() ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
+            if (fork::cam_release::on())  // FORK: the release tail (fork/cam_release.h)
+                h.rot_w = fork::cam_release::step(h.rel, rot_manual_now(), tn, w, t60::selected_n());
+            else
+                h.rot_w = rot_manual_now() ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
         }
         const interp::camera::CamState& sn = own ? h.newest : h.steps.back().second.s;
         if (h.rot_w > 0.0f && (own ? tn > h.steps[p.a].first + hist::kEps || f != 0.0f : &sn != &sa.s)) {
