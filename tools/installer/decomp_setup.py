@@ -60,7 +60,8 @@ DECOMP_TEXT = (
     "about 800 MB afterwards, uses up to about 4.5 GB of memory, and downloads the decompilation's source (about "
     "17 MB) from GitHub. Randomized games play in the recompiled version only.")
 DOCS_URL = "https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp/blob/devel/docs/decomp-build.md"
-ARCHIVE_URL = "https://github.com/ZeldaWWHDDecomp/wwhd/archive/%s.tar.gz"  # % the full commit
+# FORK: from the fork's decompilation (it holds the pinned fork commits; upstream: ZeldaWWHDDecomp/wwhd)
+ARCHIVE_URL = "https://github.com/automata-rtx/wwhd/archive/%s.tar.gz"  # % the full commit
 # the parts of the decompilation the decomp version is built from (tools/release/package.py hashes the same)
 # (all of tools/verify: fast mode's declaration table runs its decl_lint.py with the modules it uses)
 SOURCE_PATHS = ["wwhd_src", "tools/verify", "LICENSE", "README.md"]
