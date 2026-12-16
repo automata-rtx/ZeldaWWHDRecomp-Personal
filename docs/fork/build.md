@@ -1,40 +1,50 @@
-# Fork: Windows dev build (decomp version)
+# Windows decomp build
 
-Mirrors upstream's release pipeline (`.github/workflows/release.yml`, job `windows`, x86_64) on this machine, so the
-dev install behaves like a real release built from our branch. Two scripts, both fork-owned:
+Use Git Bash at the repository root. The scripts expect a prepared toolchain
+and one development install. Set these variables to override the defaults.
 
-| script | what |
+| Variable | Default or required contents |
 |---|---|
-| `tools/fork/build-windows.sh [runtime\|decomp\|package\|all]` | builds the runtime (`build/rel`), the decomp-version runtime parts (`build/rel-decomp`, `build/rel-decomp-fast`), packages a portable release (`build/dist/*.zip`) and unpacks it over the dev install (keeps its `data/`) |
-| `tools/fork/setup-dev.sh [setup.py args]` | runs the release's own setup in the dev install: first time `--archive <.wua> --decomp`, afterwards `--repair` |
+| `WWHD_TC` | `F:/DevelopmentProjects/wwhd-toolchain` with `llvm-mingw-20260922-ucrt-x86_64`, `vulkan/include`, `vulkan/libvulkan-1.a`, `dl/python-embed.zip` and a `venv` with CMake and Ninja |
+| `WWHD_DEV` | `F:/DevelopmentProjects/WWHD-dev`. Keep this separate from the release install. |
+| `WWHD_WUA` | Path to the existing game archive. First setup reads it in place. |
 
-Run both from Git Bash at the repo root. Logs: `build/fork-*.log` (ignored by git).
+## Build and update
 
-## Locations
+```bash
+# First checkout or after pulling a new submodule pin
+git submodule update --init decomp
 
-| what | where |
-|---|---|
-| toolchain (pinned llvm-mingw 20260922, Vulkan headers 1.4.363 + import lib, embeddable Python 3.14.8, CMake/Ninja venv) | `F:/DevelopmentProjects/wwhd-toolchain` (`WWHD_TC`) |
-| the **one** dev install (release files + `data/`: extracted game, built game, saves, settings, shader caches) | `F:/DevelopmentProjects/WWHD-dev` (`WWHD_DEV`) |
-| game source | the user's `.wua` in `F:/Games/WindWakerHD`, read in place, never copied (`WWHD_WUA`) |
+# Initial build and subsequent runtime changes
+bash tools/fork/build-windows.sh all
+bash tools/fork/setup-dev.sh
+```
 
-Rules: only one dev install at a time; never copy the `.wua`; leave the user's own install in `F:/Games/WindWakerHD`
-alone. Setup reuses the toolchain through `WWHD_TOOLCHAIN_DIR`, so `data/toolchain` stays empty.
+The first script builds the regular runtime and both decomp variants,
+packages them in `build/dist` and replaces the release files in `WWHD_DEV`.
+It preserves `data/`. Setup extracts the game on first use and runs
+`--repair` on later builds. It relinks without launching the game or changing
+shortcuts. The desktop shortcut should target `Wind Waker HD.exe` in `WWHD_DEV`.
 
-## Iterating
+For **decomp edits**, commit inside `decomp/` first. Packaging requires a clean
+checkout and pins its HEAD. Between the two build commands, run
+`python tools/fork/seed-decomp-src.py . "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}"`
+to populate `data/decomp-src` from Git and verify its digest without a download.
+Push that commit before publishing the updated parent pointer.
 
-- Runtime-only change (renderer, interpolation, overlay, input): `tools/fork/build-windows.sh` (incremental ninja),
-  then `tools/fork/setup-dev.sh` (`--repair`: relinks the game against the new runtime; compiled game objects are
-  reused from setup's object cache).
-- Start the game: `F:/DevelopmentProjects/WWHD-dev/Wind Waker HD.exe`.
-- The decompilation setup compiles comes from the release's pin (`decomp` submodule commit), downloaded by setup
-  into `data/decomp-src` and checked by SHA-256. Edits to the local `decomp/` submodule are **not** picked up by
-  this path; if we ever need decomp source changes, this doc must be extended (see `docs/decomp-build.md`).
+## Incremental builds
 
-## Notes
+`setup-dev.sh` enables `WWHD_FORK_DECL_CACHE=1`. The per-unit declaration
+cache lives in `data/decomp-cache/decl-db`. `WWHD_DECOMP_BUILD_CACHE_MB`
+defaults to 1024 in this script. Shared header changes can still invalidate
+many units. Generation, rule analysis and linking still run. Local packages
+omit the shader template, so new shaders can compile during play.
 
-- `PATH` in bash must use `/f/...` paths (a `F:` colon breaks it); the script converts with `cygpath`.
-- `package.py` needs ninja's kept response files (`-d keeprsp`) and takes `--decomp-fast-build` only together with
-  `--decomp-build`, so both decomp variants are built.
-- No shader template (upstream's is fetched with a deploy key in CI): shaders compile during play instead.
-- The version string is `<latest tag>-fork.<commit>` and shows in Settings (F1) > About.
+## Checks without gameplay
+
+- Run `ctest --test-dir build/rel -R '^(area_sample|target_size|input_mapping|motion|t60)$' --output-on-failure`.
+- Compile each `runtime/tools/fork/*_test.cpp` separately with C++20 and
+  assertions enabled. Use `-Iruntime/src`. For `parity_test.cpp` also add
+  `-Idecomp/wwhd_src/include -Idecomp/tools/verify/include`.
+- See [bloom](bloom.md) and [gyro](controller-gyro.md) for the filter probe
+  and virtual controller tests.
