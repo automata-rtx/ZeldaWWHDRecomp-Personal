@@ -22,6 +22,7 @@
 // step ends, full = it is the tick30 step); WWHD_T60_TRACE=path (one line per pass: pass, 30 Hz step, tick30, sub, N,
 // the fallback flag).
 #include "t60/t60.h"
+#include "fork/camera_delta.h"  // FORK: stick rates only
 #include "fork/short_frames.h"  // FORK: short frames at a smaller N (docs/fork/hfr-play-issues.md)
 
 #include <algorithm>
@@ -39,6 +40,10 @@ void (*t60_evlog_step)(unsigned long long frame, int tick, int sub) = nullptr;
 // begins (its event-end save-info dumps at the 30 Hz frame boundary)
 void (*t60_frame_first_hook)() = nullptr;
 #define T60_EXPORT extern "C" __attribute__((visibility("default")))
+// FORK: zero requests the original camera path, including mouse and swipe.
+T60_EXPORT float wwhd_fork_camera_delta() {
+    return fork::camera_delta::synthetic ? 0.0f : fork::camera_delta::timebase.elapsed;
+}
 T60_EXPORT float wwhd_t60_dt = 1.0f;
 T60_EXPORT uint32_t wwhd_t60_tick30 = 1;
 T60_EXPORT uint32_t wwhd_t60_steps = 1;
@@ -390,6 +395,7 @@ void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic
     wwhd_t60_stepk = g_tick ? (uint32_t)n : g_sub ? (uint32_t)(sub + 1) : 1u;
     wwhd_t60_frame = (uint32_t)record_step(logic_steps);
     wwhd_t60_steps = (uint32_t)n;
+    if (g_tick || g_sub) fork::camera_delta::begin(n, g_scenario_time >= 0);  // FORK
     if (g_steplog && (g_tick || g_sub)) {
         fprintf(g_steplog, "%llu %d %g\n", (unsigned long long)record_step(logic_steps), g_tick ? 1 : 0, 1.0 / n);
         fflush(g_steplog);

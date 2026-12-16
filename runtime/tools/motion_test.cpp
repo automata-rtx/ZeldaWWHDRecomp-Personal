@@ -778,9 +778,12 @@ static void test_deck_gyro() {
     assert(is_steam_virtual_pad(0x28de, 0x11ff) && is_steam_virtual_pad(0x045e, 0x028e, 5) && !is_steam_virtual_pad(0x045e, 0x028e));
 }
 
+#include "fork/gyro_aim_test.h"  // FORK: compare integrated gyro turns across logic rates
+
 int main() {
     test_aim_conventions();
     test_game_reading();
+    test_gyro_step_input();
     test_bias_and_noise();
     test_dsu_packets();
     test_dsu_loopback();

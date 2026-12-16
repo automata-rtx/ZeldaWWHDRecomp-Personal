@@ -44,7 +44,8 @@ omit the shader template, so new shaders can compile during play.
 
 - Run `ctest --test-dir build/rel -R '^(area_sample|target_size|input_mapping|motion|t60)$' --output-on-failure`.
 - Compile each `runtime/tools/fork/*_test.cpp` separately with C++20 and
-  assertions enabled. Use `-Iruntime/src`. For `parity_test.cpp` also add
+  assertions enabled. Use `-Iruntime/src`. For `parity_test.cpp` and
+  `camera_delta_test.cpp` also add
   `-Idecomp/wwhd_src/include -Idecomp/tools/verify/include`.
 - See [bloom](bloom.md) and [gyro](controller-gyro.md) for the filter probe
   and virtual controller tests.

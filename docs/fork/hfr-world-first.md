@@ -12,6 +12,21 @@ three steps behind the newest simulation state. This offset alone cannot
 predict total input latency. Manual camera rotation can use newer input
 while the centre follows the aligned world.
 
+## Link on foot and on moving floors
+
+During ordinary running, Link samples the stick, turns and changes position
+on each active step. Normal acceleration is decided on the first step and
+held while the action stays the same. Early steps can use the projected
+full turn for travel. The last step reconciles horizontal position with the
+original frame's move and collision corrections. See `setNormalSpeedF`,
+`d_a_player_heading_t60.h` and `lkT60_posAdd` in the decomp.
+
+On a floor that only moves once per original frame, Link can request
+30 Hz updates for the next frame. The camera follows that restriction.
+This also applies to some actors listed as converted. Their intermediate
+poses are visual only. The [stick timing change](hfr-play-issues.md#right-stick-timing)
+does not change Link's movement or override that restriction.
+
 ## Short frames and transitions
 
 `runtime/src/fork/short_frames.h` lets the scheduler and input lookahead

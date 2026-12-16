@@ -32,6 +32,28 @@ of steering and collision.
   `cam_floor.h` eases the centre onto the floor's motion while Link is held
   at 30 Hz on a moving platform.
 
+## Right-stick timing
+
+In true-logic play, `fork/camera_delta.h` samples a monotonic clock once
+per logic update. Both cameras and Link's aiming call use that interval.
+The first sample and gaps over 50 ms use one nominal step to avoid a jump.
+The 30 Hz path, scripted test input and synthetic mouse turns keep their
+original timing. A render-only pass adds no movement.
+
+The decomp's `d_camera_delta_t60.h` keeps manual turns and stick-driven
+aiming from being replayed from the start of each 30 Hz interval. Aim
+chooses its restore policy at the first step. The game still checks stick
+versus [gyro](controller-gyro.md) on every aim call. Stick pitch and the
+player's accumulated yaw use elapsed time. The camera's own yaw is an offset.
+Fractional angles carry across consecutive updates of the same camera.
+
+Set `WWHD_FORK_CAMERA_DT=0` before launch for the previous stick behavior.
+Compare a held turn, reversal and release at 30 and true 60/120. Repeat
+in first person at unchanged zoom, then centre the stick and try gyro.
+Check a frame-rate drop during the turn and the switch back to follow mode.
+These comparisons still need a playtest. `camera_delta_test.cpp` checks
+the timing math, fractional angles, release and gyro handling offline.
+
 ## Game timing
 
 Game-side files below are in `decomp/wwhd_src/`. Compare with 30 fps from

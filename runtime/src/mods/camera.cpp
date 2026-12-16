@@ -96,6 +96,8 @@
 #include "aim_stick.h"
 #if WWHD_DECOMP
 #include "../decomp/decomp.h"  // kUnwiredSites
+#include "../fork/gyro_aim.h"  // FORK: integrated GamePad turns
+#include "../fork/camera_delta.h"  // FORK: exclude synthetic stick movement
 #endif
 #include "camera_mouse.h"
 #include "camera_swipe.h"
@@ -520,6 +522,9 @@ void filter_pad(input::PadState& s) {
     leaf_filter_pad(s);
     lock_on_filter_pad(s);
     editor::filter_pad(s);  // the world editor's fly camera takes the controller (the game gets nothing)
+#if WWHD_DECOMP
+    fork::camera_delta::synthetic = g_synth || g_zoom.pending != 0 || recent(g_zoom_step, 1);
+#endif
 }
 
 // First-person aiming: Left stick (classic) (issue #666, aim_stick.h): the controller sticks swap while Link looks
@@ -820,6 +825,16 @@ extern "C" void site_02506CEC(Cpu* c) {
     const uint32_t cam = c->r[27];
     const uint32_t style = ld32(cam + 0x384), flags = ld16(GD(0x1004487C) + style * 0x84 + 0x80);
     if (flags & 0x20) return;  // a style that reads the input as an absolute angle (none of the game's subject styles)
+#if WWHD_DECOMP
+    // FORK: only the GamePad branch reaches this site. The mouse camera
+    // adds its own step-corrected input below, so keep it out of this scale.
+    if (wwhd_t60_dt < 1.0f) {
+        float x = (float)c->f[22].ps0, y = (float)c->f[0].ps0;
+        motion::gyro_step_input(x, y, wwhd_t60_dt, g_in_subject_camera);
+        c->f[22].ps0 = c->f[22].ps1 = x;
+        c->f[0].ps0 = c->f[0].ps1 = y;
+    }
+#endif
     double k = c->f[31].ps0;
     // the telescope / Picto Box zoom slow-down, as the game applies it after this point (k x (1 - slow x zoom))
     const uint32_t pad = ld32(cam + 0x124);
