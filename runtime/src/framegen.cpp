@@ -2,6 +2,9 @@
 // From Nycolazs/WindWakerHD-Android-Plus (vk/reproj.cpp 84b0ff2) via GreenNaugahyde/ZeldaWWHDRecompAndroid
 // v0.9.9 (db65d60), MPL-2.0 (their camera capture in camera_draw_orig and OP_FRAMEGEN_CAMERA).
 #include "framegen.h"
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#endif
 
 #include <atomic>
 #include <cstdlib>
@@ -36,6 +39,9 @@ void set_chosen(bool on) {
     LOG("[framegen] 60 fps (generated) %s%s", on ? "chosen" : "off", on && !available() ? " (needs the Vulkan renderer: not running)" : "");
 }
 bool requested() {
+#if WWHD_DECOMP
+    if (fork::hybrid::active()) return false; // FORK: keep the return choice without generating extra frames.
+#endif
     if (!chosen() || !render::vulkan()) return false;
     static const bool logged = [] {
         LOG("[framegen] 60 fps (generated) on: an in-between frame after each real one%s", env_override() ? " (WWHD_FRAMEGEN=1)" : "");

@@ -456,6 +456,19 @@ void right_stick(float x, float y) {
     }
 }
 
+#if WWHD_DECOMP
+// FORK: the same pending angles VPADRead will take, without advancing
+// fusion, clearing the buffers or rotating the virtual GamePad.
+Aim hybrid_pending() {
+    std::lock_guard lk(g_mu);
+    if (!g_aiming || g_settings.source == kOff || !test_turns().empty()) return {};
+    if (g_settings.source != kMouse) return g_settings.tuning.apply(g_pending);
+    if (g_mouse_look) return {};
+    const float k = g_settings.mouse_degrees / kRadToDeg;
+    return g_settings.tuning.apply({g_mouse_dx * k, -g_mouse_dy * k});
+}
+#endif
+
 VpadMotion vpad(bool repeat) {
     std::lock_guard lk(g_mu);
     if (repeat) return g_last;

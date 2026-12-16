@@ -22,6 +22,10 @@
 #include "t60/t60_draw_attachpic.h"
 #include "t60/t60_world.h"
 #include "fork/cam_release.h"  // FORK: camera release tail (docs/fork/hfr-sky-sea.md F8)
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#include "fork/hybrid_camera.h"
+#endif
 #include "fork/cam_smooth.h"   // FORK: the camera on a smooth curve (docs/fork/hfr-play-issues.md)
 #include "fork/cam_floor.h"    // FORK: the turned camera on a 30 Hz floor (docs/fork/hfr-play-issues.md)
 #include "fork/link_root.h"    // FORK: Link's place on the camera's curve (docs/fork/hfr-play-issues.md)
@@ -241,6 +245,9 @@ struct CamHist {
     double rot_stamp = -1.0;
     float rot_w = 0.0f;
     fork::cam_release::State rel;  // FORK: the release tail (fork/cam_release.h)
+#if WWHD_DECOMP
+    fork::hybrid_camera::State visual; // FORK: never stamped into gameplay history
+#endif
     fork::cam_floor::State floor;  // FORK: the frame ends for a turned camera on a 30 Hz floor (fork/cam_floor.h)
     // held event-camera steps, part 2: the newest step's camera as executed (kept in `steps` or not; rot_newest reads it)
     double newest_time = -1.0;
@@ -984,15 +991,21 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             const float pos[3] = {(float)ldf32(at), (float)ldf32(at + 4), (float)ldf32(at + 8)};
             fork::link_root::record(g_link_root, proc, id, e->second.time, pos);
         }
-        bool carried = false;
+        bool carried = false, physical = false;
         if (g_carry_on) {
             auto c = g_carry.find(proc);
             if (c != g_carry.end() && c->second.id == id)
-                for (const CarryEv& ev : c->second.ev) carried = carried || ev.time > w - 2.0;
+                for (const CarryEv& ev : c->second.ev) {
+                    // FORK: a zero event marks an already-applied physical carry.
+                    if (fork::hybrid::active() && !ev.da && !ev.d[0] && !ev.d[1] && !ev.d[2]) {
+                        const double start = std::floor(w + hist::kEps);
+                        physical |= ev.time > start && ev.time <= start + 1;
+                    } else carried |= ev.time > w - 2.0;
+                }
         }
         float d[3];
         if (!carried && !picture && model != ld32(proc + glide::kShadow) && model != ld32(proc + glide::kGust) &&
-            model != ld32(proc + glide::kBafo) && fork::link_root::offset(g_link_root, w, frameBlend, d))
+            model != ld32(proc + glide::kBafo) && fork::link_root::offset(g_link_root, w, frameBlend, d, physical))
             fork::link_root::apply(d, out, n);
     }
     // FORK: override matched hand slots after ALL placement, including the root correction.
@@ -1074,13 +1087,36 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
     }
     if (g_rot_newest) {  // camera draw alignment: the newest step's orbit direction in a manual-yaw episode (above)
         const bool own = !g_cam_held_nc && !g_cam_frameend_nc;  // (part 2: the newest step as executed)
-        const double tn = own ? h.newest_time : h.steps.back().first;
+        double tn = own ? h.newest_time : h.steps.back().first;
+        bool manual = rot_manual_now();
+#if WWHD_DECOMP
+        // FORK: a display pass has the same execute stamp as the real step.
+        namespace hc = fork::hybrid_camera;
+        const auto& obs = hc::observed;
+        const bool safe = fork::hybrid::active() && own && !shake.on && !sa.k.on && !sb.k.on &&
+            !ld8(kPlayInfo + kEventRun) && !ld8(kPlayInfo + kMesgStatus) &&
+            !ld8(kPlayInfo + kScopeMesgStatus);
+        const bool preview = safe && obs.matches(fork::hybrid::epoch(), t60::steps_run(), cam + 0x248) &&
+                             obs.sample.view != hc::View::none;
+        // A camera held at the midpoint has no new engine observation.
+        // Keep the preceding endpoint for the next whole-frame interval,
+        // without sampling input or starting a release on the held picture.
+        const bool heldView = safe && !preview && h.visual.epoch == fork::hybrid::epoch() &&
+            h.visual.view != hc::View::none && t60::step_time() == h.visual.time + .5 &&
+            h.steps.back().first == h.visual.time && same_cam(h.steps.back().second.s, cur);
+        if (preview) {
+            if (fork::hybrid::step())
+                h.visual.record(obs.epoch, obs.sample.view, tn, hc::direction(cur.eye, cur.center), w);
+            manual = obs.sample.driven();
+        } else if (fork::hybrid::active() && !heldView) h.visual = {};
+        if (heldView) tn = h.visual.time;
+#endif
         if (tn != h.rot_stamp) {  // once per new step: the episode weight of this newest step
             h.rot_stamp = tn;
             if (fork::cam_release::on())  // FORK: the release tail (fork/cam_release.h)
-                h.rot_w = fork::cam_release::step(h.rel, rot_manual_now(), tn, w, t60::selected_n());
+                h.rot_w = fork::cam_release::step(h.rel, manual, tn, w, t60::selected_n());
             else
-                h.rot_w = rot_manual_now() ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
+                h.rot_w = manual ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
         }
         const interp::camera::CamState& sn = own ? h.newest : h.steps.back().second.s;
         if (h.rot_w > 0.0f && (own ? tn > h.steps[p.a].first + hist::kEps || f != 0.0f : &sn != &sa.s)) {
@@ -1089,7 +1125,19 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
                 out = sn;
                 blendedView = false;  // FORK: preserve the cut's own up vector
             }
-            else rot_from_newest(out, sn, h.rot_w);
+            else {
+                bool applied = false;
+#if WWHD_DECOMP
+                if ((preview || (heldView && h.visual.span == 1)) && h.visual.ready && h.visual.time == tn) {
+                    const bool poll = preview && t60::active() && !fork::hybrid::step();
+                    const auto now = poll ? hc::live(obs) : std::nullopt;
+                    applied = h.visual.apply(out.eye, out.center, obs.sample, now, w,
+                                             30. / fork::hybrid::window.rate, h.rot_w);
+                    if (applied) blendedView = true;
+                }
+#endif
+                if (!applied) rot_from_newest(out, sn, h.rot_w);
+            }
         }
     }
     if (fork::cam_floor::on()) {  // FORK: Link held at 30 Hz on his floor while the camera is turned (fork/cam_floor.h)

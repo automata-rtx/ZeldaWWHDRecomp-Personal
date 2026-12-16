@@ -23,6 +23,7 @@
 // the fallback flag).
 #include "t60/t60.h"
 #include "fork/camera_delta.h"  // FORK: stick rates only
+#include "fork/hybrid.h"  // FORK
 #include "fork/short_frames.h"  // FORK: short frames at a smaller N (docs/fork/hfr-play-issues.md)
 
 #include <algorithm>
@@ -40,6 +41,12 @@ void (*t60_evlog_step)(unsigned long long frame, int tick, int sub) = nullptr;
 // begins (its event-end save-info dumps at the 30 Hz frame boundary)
 void (*t60_frame_first_hook)() = nullptr;
 #define T60_EXPORT extern "C" __attribute__((visibility("default")))
+// FORK: the display can switch at slot zero while the previous physical
+// pair still owes its final tick. Complete it with its original rules.
+static bool hybridOwner = false;
+T60_EXPORT unsigned wwhd_fork_hybrid() {
+    return !hybridOwner ? 0u : fork::hybrid::step() ? 1u : 2u;
+}
 // FORK: zero requests the original camera path, including mouse and swipe.
 T60_EXPORT float wwhd_fork_camera_delta() {
     return fork::camera_delta::synthetic ? 0.0f : fork::camera_delta::timebase.elapsed;
@@ -278,13 +285,21 @@ void log_why(Why w, int passes) {
     static const char* const kText[] = {"running", "not selected", "frame interpolation off or too few passes per step",
                                         "30 Hz fallback (no play, or event / message / menu / pause / stage change)"};
     if (w == kNoPasses)
-        LOG("[t60] %d steps per 30 Hz frame selected, 30 Hz now: %s (%d passes per step)", g_selected, kText[w], passes);
-    else if (g_selected > 1 || w == kRunning)
-        LOG("[t60] %d steps per 30 Hz frame selected, now %s", g_selected, w == kRunning ? "running" : kText[w]);
+        LOG("[t60] %d steps per 30 Hz frame selected, 30 Hz now: %s (%d passes per step)", selected_n(), kText[w], passes);
+    else if (selected_n() > 1 || w == kRunning)
+        LOG("[t60] %d steps per 30 Hz frame selected, now %s", selected_n(), w == kRunning ? "running" : kText[w]);
 }
 }  // namespace
 
-int selected_n() { return g_at_step && g_frames < g_at_step ? 1 : g_selected; }
+int selected_n() { return g_at_step && g_frames < g_at_step ? 1 : fork::hybrid::active() ? 2 : g_selected; }
+// FORK: odd render counts are valid. Both the input lookahead and the actual
+// dispatch must agree on the one intermediate step.
+static bool compatible(int passes, int n) {
+    return passes >= n && (passes % n == 0 || (n == 2 && fork::hybrid::active()));
+}
+static int stride(int passes, int n) {
+    return n == 2 && fork::hybrid::active() ? fork::hybrid::midpoint(passes) : std::max(1, passes / n);
+}
 // N for a frame of `passes` passes: the chosen N; 90 fps (N 3) drawn at 60 (a display that can't show 90 evenly:
 // interp pacing::cap_fps, the 90 fps display rule) runs at N 2, as 60 fps true logic
 int fit_n(int want, int passes) {
@@ -315,6 +330,15 @@ void load_saved_n(int n) {
     if (n > 1) LOG("[t60] steps per 30 Hz frame: %d (the saved Frame rate setting)", n);
 }
 
+void reset_pair() { // FORK: restored states start on a full update
+    g_build_n = g_spacing = 1;
+    g_sub = g_world = false;
+    g_tick = fork::hybrid::gamePass = true;
+    g_hold_ncur = g_hold_nreq = 0;
+    g_hold_frame = ~0u;
+    hybridOwner = fork::hybrid::active();
+    fork::hybrid::generation.fetch_add(1, std::memory_order_relaxed);
+}
 void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic_steps) {
     static const int convert = (LOG("[t60] decomp build timebase: WWHD_T60_STEPS=%d SCENE_FIRST=%d EVENTS60=%d", g_selected, wwhd_t60_scene_first, wwhd_t60_events60), test_convert());
     static const bool conv_logged = (getenv("WWHD_T60_TEST_CONVERT_FROM") ? 0 : (log_convert_list(convert), 0), true);  // (compare60's strict gates)
@@ -375,11 +399,11 @@ void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic
             g_world = wwhd_t60_world60 != 0;
             Why why = kRunning;
             if (want <= 1) why = kNotSelected;
-            else if (!interp_on || passes < want || passes % want != 0) why = kNoPasses;
+            else if (!interp_on || !compatible(passes, want)) why = kNoPasses;
             else if (!g_world) why = kFallback;
             log_why(why, passes);
             g_build_n = why == kRunning ? want : 1;
-            g_spacing = std::max(1, passes / g_build_n);
+            g_spacing = stride(passes, g_build_n);
         }
         g_tick = false;
         g_sub = g_build_n > 1 && phase % g_spacing == 0 && phase / g_spacing < g_build_n;
@@ -388,13 +412,17 @@ void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic
         if (wwhd_t60_scene_first && g_sub && sub == 0)
             wwhd_t60_world60 = 0;  // (the frame's first step: set again by its play scene)
     }
-    g_step_time = (double)logic_steps + (g_sub ? (double)sub / n + 1.0 / n : 0.0);
+    if (hold || n == 1) hybridOwner = fork::hybrid::active();
+    // FORK: a draw after the midpoint must not rewind animation history.
+    if (!hybridOwner || g_sub || g_tick)
+        g_step_time = (double)logic_steps + (g_sub ? (double)sub / n + 1.0 / n : 0.0);
     if (g_tick || g_sub) g_steps_run.fetch_add(1, std::memory_order_relaxed);
     wwhd_t60_tick30 = g_tick ? 1 : 0;
     wwhd_t60_first = (g_tick && n == 1) || (g_sub && sub == 0) ? 1 : 0;
     wwhd_t60_stepk = g_tick ? (uint32_t)n : g_sub ? (uint32_t)(sub + 1) : 1u;
     wwhd_t60_frame = (uint32_t)record_step(logic_steps);
     wwhd_t60_steps = (uint32_t)n;
+    fork::hybrid::gamePass = g_tick || g_sub;
     if (g_tick || g_sub) fork::camera_delta::begin(n, g_scenario_time >= 0);  // FORK
     if (g_steplog && (g_tick || g_sub)) {
         fprintf(g_steplog, "%llu %d %g\n", (unsigned long long)record_step(logic_steps), g_tick ? 1 : 0, 1.0 / n);
@@ -422,8 +450,8 @@ bool next_pass_first(bool interp_on, bool hold_next, int next_phase, int passes)
     int n = g_build_n, spacing = g_spacing;
     if (next_phase == 1) {  // (the next frame's N, decided as pass_begin will decide it)
         const int want = fit_n(selected_n(), passes);
-        n = want > 1 && passes >= want && passes % want == 0 && wwhd_t60_world60 != 0 ? want : 1;
-        spacing = std::max(1, passes / n);
+        n = want > 1 && compatible(passes, want) && wwhd_t60_world60 != 0 ? want : 1;
+        spacing = stride(passes, n);
     }
     return n > 1 && next_phase == spacing;
 }
@@ -432,8 +460,8 @@ bool next_pass_step(bool interp_on, bool hold_next, int next_phase, int passes) 
     int n = g_build_n, spacing = g_spacing;
     if (next_phase == 1) {  // (the next frame's N, decided as pass_begin will decide it)
         const int want = fit_n(selected_n(), passes);
-        n = want > 1 && passes >= want && passes % want == 0 && wwhd_t60_world60 != 0 ? want : 1;
-        spacing = std::max(1, passes / n);
+        n = want > 1 && compatible(passes, want) && wwhd_t60_world60 != 0 ? want : 1;
+        spacing = stride(passes, n);
     }
     return n > 1 && next_phase % spacing == 0 && next_phase / spacing < n;  // (pass_begin's g_sub)
 }
@@ -443,8 +471,8 @@ double next_pass_step_offset(bool interp_on, bool hold_next, int next_phase, int
     int n = g_build_n, spacing = g_spacing;
     if (next_phase == 1) {  // (as next_pass_step)
         const int want = fit_n(selected_n(), passes);
-        n = want > 1 && passes >= want && passes % want == 0 && wwhd_t60_world60 != 0 ? want : 1;
-        spacing = std::max(1, passes / n);
+        n = want > 1 && compatible(passes, want) && wwhd_t60_world60 != 0 ? want : 1;
+        spacing = stride(passes, n);
     }
     return (double)(next_phase / spacing - 1) / n;
 }
@@ -455,13 +483,15 @@ bool paced_per_frame() { return selected_n() > 1; }
 // (a pending settings change counts already: frame interpolation is switched to its rate, or no longer held at 30 N, on
 // the passes before the frame boundary takes it; the step decision itself waits for that boundary)
 int wants_fps() {
+    if (fork::hybrid::active()) return 0; // FORK: independent display clock
     const int n = requested_n();
     return (g_at_step && g_frames < g_at_step) || n <= 1 ? 0 : 30 * n;
 }
 uint64_t record_step(uint64_t logic_steps) { return g_tick ? logic_steps : logic_steps + 1; }
 double step_time() { return g_step_time; }
 
-bool poll_every_read() { return g_build_n > 1 || wwhd_t60_steps > 1; }
+// FORK: render-only reads must not drain queued buttons or camera movement.
+bool poll_every_read() { return !fork::hybrid::active() && (g_build_n > 1 || wwhd_t60_steps > 1); }
 void pad_poll(uint32_t raw, const float sticks[4], bool live_read) {
     wwhd_t60_pad.trig = raw & ~g_raw_prev;
     wwhd_t60_pad.hold = raw;

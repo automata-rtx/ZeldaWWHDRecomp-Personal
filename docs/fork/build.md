@@ -32,6 +32,12 @@ checkout and pins its HEAD. Between the two build commands, run
 to populate `data/decomp-src` from Git and verify its digest without a download.
 Push that commit before publishing the updated parent pointer.
 
+For **local testing with uncommitted game code**, build the same three runtime
+targets, then run `python -B tools/fork/local-package.py` from the repo root
+instead of the release package step. Run `bash tools/fork/setup-dev.sh`
+afterwards. This requires an existing dev install. It verifies a local source
+snapshot by content hash. Its pin has no download URL and cannot be distributed.
+
 ## Incremental builds
 
 `setup-dev.sh` enables `WWHD_FORK_DECL_CACHE=1`. The per-unit declaration
@@ -44,8 +50,12 @@ omit the shader template, so new shaders can compile during play.
 
 - Run `ctest --test-dir build/rel -R '^(area_sample|target_size|input_mapping|motion|t60)$' --output-on-failure`.
 - Compile each `runtime/tools/fork/*_test.cpp` separately with C++20 and
-  assertions enabled. Use `-Iruntime/src`. For `parity_test.cpp` and
-  `camera_delta_test.cpp` also add
-  `-Idecomp/wwhd_src/include -Idecomp/tools/verify/include`.
+  assertions enabled. Use `-Iruntime/src -Iruntime/include` plus
+  `-Idecomp/wwhd_src/include -Idecomp/tools/verify/include`. Link
+  `hybrid_clock_test.cpp` with `runtime/src/t60/t60.cpp` and
+  `runtime/src/t60/t60_camera_input.cpp`.
+- On Windows, `pwsh -File tools/fork/hybrid-check.ps1` runs these checks,
+  the [Hybrid 60](hybrid-60.md) gameplay harnesses and the source audit.
+  It takes optional `-Compiler`, `-Python` and `-CTest` paths.
 - See [bloom](bloom.md) and [gyro](controller-gyro.md) for the filter probe
   and virtual controller tests.

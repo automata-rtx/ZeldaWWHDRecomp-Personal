@@ -116,6 +116,7 @@ namespace gfxvk { bool buffer_cache_enabled(); unsigned submission_pool_slots();
 #if WWHD_DECOMP
 #include "../t60/t60.h"  // (Frame rate: true logic)
 #include "fork/motion.h" // FORK
+#include "fork/hybrid.h" // FORK
 #endif
 #include "../interp_pacing.h"
 #include "../runtime.h"
@@ -158,22 +159,36 @@ std::atomic<bool> g_open{false};
 std::atomic<int> g_perf{int(PerfOverlay::Off)};  // PerfOverlay
 std::atomic<bool> g_stereo_pointer_visible{false};
 PerfAverage g_average;
+// FORK: performance readouts follow the latched cap, not the saved return rate.
+int hybrid_output() {
+#if WWHD_DECOMP
+    return fork::hybrid::output();
+#else
+    return 0;
+#endif
+}
 #if WWHD_DECOMP
 // the decomp build's true logic: logic steps a second with every true-60 step counted (t60::steps_run; the logic
 // steps/s of g_average count 30 Hz frames: 30 while true 60 runs), over 2-second windows (sampled with g_average)
 struct T60Rate {
     double t0 = 0, rate = 0;
     uint64_t s0 = 0;
-    void sample(double t) {
+    int lastCap = 0;
+    void sample(double t, int cap) {
+        if (cap != lastCap) { lastCap = cap; t0 = rate = 0; } // FORK: separate A/B intervals.
         const uint64_t s = t60::steps_run();
         if (t0 == 0 || t < t0) t0 = t, s0 = s;
         else if (t - t0 >= 2.0) rate = double(s - s0) / (t - t0), t0 = t, s0 = s;
     }
     // "True logic: N 2 chosen, 59.9 steps/s" (empty while N 1 is chosen and no true-60 step ran)
     std::string line() const {
+        char b[96];
+        if (const int cap = hybrid_output()) {
+            snprintf(b, sizeof b, "Hybrid 60 Hz, %d fps cap, %.1f logic steps/s", cap, rate);
+            return b;
+        }
         const int n = t60::requested_n();
         if (n <= 1 && rate < 31) return {};
-        char b[96];
         snprintf(b, sizeof b, "True logic: %d steps per frame chosen, %.1f logic steps/s", n, rate);
         return b;
     }
@@ -932,6 +947,11 @@ std::string performance_report() {
     interp::display_hz_seen(&d.seenLo, &d.seenHi);
     // the drawn rate: frame interpolation's (capped to the display) or the original 30
     d.fps = interp::mode() == 1 ? interp::output_fps() : 30;
+    if (const int cap = hybrid_output()) { // FORK
+        h.fps = "Hybrid 60 Hz, " + std::to_string(cap) + " fps cap";
+        h.keepGameSpeed = -1;
+        d.fps = cap;
+    }
     h.display = reporthdr::display_line(d);
     report = reporthdr::format(h) + report;
     return report;
@@ -960,6 +980,46 @@ static void shader_cache_section() {
     }
 #endif
 }
+
+#if WWHD_DECOMP
+// FORK: only change the hybrid request. The ordinary rate remains the return choice.
+void hybrid_controls(bool enabled, bool forced) {
+    const int cap = fork::hybrid::fps();
+    bool on;
+    if (check("Hybrid 60 Hz (experimental)", enabled, &on, !forced))
+        post_changed([on, cap] {
+            if (on) gx2::set_uncapped(false);
+            fork::hybrid::request(on, cap);
+        });
+    help("Run gameplay at 60 Hz and interpolate up to the output cap. Uncheck to return to your previous rate. "
+         "Choosing a different frame rate also turns hybrid off.");
+    if (!enabled) return;
+    if (forced) {
+        note("Output capped at %d fps by WWHD_FORK_HYBRID_FPS for this session.", cap);
+        return;
+    }
+
+    ImGui::PushID("hybrid");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Output cap (fps)");
+    for (int rate : {60, 75, 90, 100, 120, 144, 165, 175, 240}) {
+        char label[8];
+        snprintf(label, sizeof label, "%d", rate);
+        flow::next(flow::check(label));
+        if (radio(label, cap == rate)) post_changed([rate] { fork::hybrid::request(true, rate); });
+    }
+    // Apply once on release so dragging doesn't restart pacing and write settings at every tick.
+    static int custom = 0;
+    if (!custom) custom = cap;
+    ImGui::SetNextItemWidth(flow::item_width(260, "Custom cap", 80));
+    ImGui::SliderInt("Custom cap", &custom, 60, 240, "%d fps", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit() && custom != cap)
+        post_changed([rate = custom] { fork::hybrid::request(true, rate); });
+    if (!ImGui::IsItemActive()) custom = 0;
+    help("Choose 60 to 240 fps. Ctrl-click to type an exact cap.");
+    ImGui::PopID();
+}
+#endif
 
 void tab_graphics() {
     if (!render::platform()) shader_cache_section();
@@ -1002,7 +1062,12 @@ void tab_graphics() {
     int m = interp::mode(), f = interp::fps();
 #if WWHD_DECOMP
     // the decomp build's true logic (t60/t60.h): its own choices below; every other choice returns to 30 logic steps
-    const int tn = t60::requested_n();
+    // FORK: don't mark the return rate selected. Its radio must still accept a click.
+    const bool forced = fork::hybrid::forced() != 0;
+    const bool hybrid = fork::hybrid::requested();
+    if (hybrid) m = -1;
+    const int tn = hybrid ? 1 : t60::requested_n();
+    ImGui::BeginDisabled(forced);
     static constexpr auto logic30 = [] { interp::set_true_logic(1); };
 #else
     constexpr int tn = 1;
@@ -1046,7 +1111,9 @@ void tab_graphics() {
          "messages, menus and stage changes still run at 30 steps. 90 needs a 90 or 180 Hz display or variable\n"
          "refresh (as 90 fps above; elsewhere it runs as 60 fps true logic). 120 needs a 120 Hz display and a\n"
          "fast computer (experimental).");
-    if (t60::n_from_env()) note("Set by WWHD_T60_STEPS for this start (not saved).");
+    ImGui::EndDisabled();
+    if (!hybrid && t60::n_from_env()) note("Set by WWHD_T60_STEPS for this start (not saved).");
+    hybrid_controls(hybrid, forced); // FORK
     if (tn > 1 && fork::motion::pose_on()) { // FORK
         bool smooth = fork::motion::smoothStride.load();
         if (ImGui::Checkbox("Smooth Link's running pose", &smooth))
@@ -1135,7 +1202,8 @@ void tab_graphics() {
              "phone at 120 fps about a quarter less render time, up to a tenth more frames, fewer late frames).\n"
              "Needs the Vulkan renderer and \"Record graphics on a second thread\" (Advanced; on by default\n"
              "on phones).");
-        if (fixed) note("Set by WWHD_RENDER_REPLAY for this start.");
+        if (hybrid) note("Hybrid runs full draws to keep physics and collision in sync."); // FORK
+        else if (fixed) note("Set by WWHD_RENDER_REPLAY for this start.");
         else if (renderReplay != cheapib::render_replay::chosen()) note("Restart the game to apply.");
         else if (const char* why = cheapib::render_replay::inactive_reason()) note("%s", why);
     }
@@ -1172,12 +1240,18 @@ void tab_graphics() {
     }
 #endif
     // debug only, not saved (gx2::uncapped)
+#if WWHD_DECOMP
+    ImGui::BeginDisabled(hybrid && !gx2::uncapped()); // FORK: hybrid always has an output cap.
+#endif
     bool unc;
     if (check("Uncapped (debug: the game runs too fast)", gx2::uncapped(), &unc)) hostui::post([unc] { gx2::set_uncapped(unc); });
     help("Debug only, to see how many frames a second this computer can draw: no frame limit and no\n"
          "vsync. The game counts frames, so it runs faster than normal. The frame rate is in the window\n"
          "title and the performance overlay. Not saved. (With frame interpolation and Keep game speed\n"
          "on, the game logic still keeps 30 steps a second.)");
+#if WWHD_DECOMP
+    ImGui::EndDisabled();
+#endif
 
     heading("Internal resolution");
     static const float scales[] = {1.0f, 1.5f, 2.0f, 3.0f};
@@ -4055,7 +4129,7 @@ void perf_window(bool menu_open) {
                 slowWindows = rate > 1 && rate < 29.0 ? slowWindows + 1 : 0;
                 slow = slow ? rate > 1 && rate < 29.5 : slowWindows >= 2;
             }
-            if (slow && interp::mode() == 1 && !interp::paced_interpolation())
+            if (slow && !hybrid_output() && interp::mode() == 1 && !interp::paced_interpolation())
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Slow motion: %.1f of 30 logic steps/s. Turn on Keep game speed", rate);
         }
 #ifdef __ANDROID__
@@ -4067,7 +4141,7 @@ void perf_window(bool menu_open) {
         ImGui::PlotLines("##ft", U.frame_ms, 120, U.frame_i, nullptr, 0.0f, 50.0f, ImVec2(220, 36));
         ImGui::TextDisabled("%s  %gx  %s", render::api_name(render::active()), hostui::res_scale(), interp::mode_name());
         if (dynres::on()) ImGui::TextDisabled("%s", dynres::status().c_str());
-        if (float share = interp::paced_drawn_share(); share >= 0)
+        if (float share = interp::paced_drawn_share(); share >= 0 && !hybrid_output())
             ImGui::TextDisabled("in-between frames drawn: %.0f%%", share * 100.0f);
     }
     ImGui::End();
@@ -4742,10 +4816,11 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     }
     U.last_present = t;
     g_last_frame = t;
+    const int cap = hybrid_output(); // FORK: start fresh averages when comparing modes or caps.
     g_average.sample(t, gx2::flips_presented(), interp::executed_steps(), int(render::active()),
-                     interp::mode(), interp::fps(), hostui::res_scale());
+                     cap ? -1 : interp::mode(), cap ? cap : interp::fps(), hostui::res_scale());
 #if WWHD_DECOMP
-    g_t60_rate.sample(t);
+    g_t60_rate.sample(t, cap);
 #endif
     read_controller();
     // the game's text prompt shows unless the menu is open over it (the menu has the input then)

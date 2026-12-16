@@ -11,7 +11,9 @@
 
 using namespace camera_delta_t60;
 using namespace fork::camera_delta;
+static unsigned hybridMode;
 extern "C" {
+unsigned wwhd_fork_hybrid() { return hybridMode; }
 float wwhd_t60_dt = 1;
 uint32_t wwhd_t60_steps = 1;
 T60Pad wwhd_t60_pad{};
@@ -72,6 +74,12 @@ static void turn(int hz, float direction) {
 }
 
 int main() {
+    hybridMode = 1;
+    fork::camera_delta::begin(2, true);
+    near(timebase.elapsed, .5);
+    hybridMode = 0;
+    fork::camera_delta::begin(2, true);
+    near(timebase.elapsed, 0);
     for (int hz : {30, 60, 90, 100, 120, 0})
         for (float direction : {-1.0f, 1.0f}) turn(hz, direction);
     stepAt(10, 4);

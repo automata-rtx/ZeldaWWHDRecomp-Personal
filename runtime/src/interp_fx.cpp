@@ -54,6 +54,8 @@
 #include "cheapib/cheapib.h"  // (stage 1: the shadow prepass's view, cheapib_shadow.cpp)
 #endif
 #if WWHD_DECOMP
+#include "fork/hybrid.h" // FORK
+#include "fork/hybrid_effects.h"
 #include "t60/t60_particles.h"  // (true 60: the particle calc on every step)
 #include "t60/t60.h"  // (t60::tick30: WWHD_T60_PTCL_TRACE)
 #include "t60/t60_draw.h"  // (t60::draw::words_owns)
@@ -162,6 +164,12 @@ struct Applied {
     uint32_t a[kPW];  // the previous step's values (blended particles)
     float born[3];    // born this step: its whole first step (velocity and emitter movement)
     bool is_born, extras;
+#if WWHD_DECOMP
+    // FORK: pair of samples from the last physical calc. History is stable
+    // until the next calc, which restores every temporary write first.
+    const uint32_t* pairEnd = nullptr;
+    bool framePair = false, newPair = false;
+#endif
 };
 std::unordered_map<uint32_t, PtclState> g_ptcl_before;  // step N, per particle (current group)
 std::vector<Applied> g_ptcl_applied;                    // particles currently showing halfway values
@@ -265,6 +273,9 @@ void emtr_restore() {
     g_emtr_applied.clear();
 }
 
+#if WWHD_DECOMP
+void hybrid_emitter_draw(); // FORK
+#endif
 void ptcl_restore() {
     for (const Applied& a : g_ptcl_applied) write_ptcl(a.ptcl, a.w);
     g_ptcl_applied.clear();
@@ -272,6 +283,21 @@ void ptcl_restore() {
 }
 // a particle's drawn values at t (from its exact values and what the logic pass recorded)
 void ptcl_mid(const Applied& ap, float t, uint32_t* mid) {
+#if WWHD_DECOMP
+    if (ap.pairEnd || ap.newPair || ap.framePair) { // FORK
+        const fork::hybrid::EffectTime time(t > .5f, t);
+        if (ap.newPair) {
+            memcpy(mid, ap.w, sizeof ap.w);
+            for (int i = 0; i < 3; ++i) mid[kWPos+i] = fw(wf(ap.w[kWPos+i]) - time.behind()*ap.born[i]);
+        } else if (ap.framePair) {
+            memcpy(mid, ap.w, sizeof ap.w);
+            for (int i = 0; i < 3; ++i) mid[kWPos+i] = fw(lerp_f(wf(ap.a[kWPos+i]), wf(ap.w[kWPos+i]), t));
+        } else {
+            mid_ptcl(ap.a, ap.pairEnd, mid, true, time.alpha());
+        }
+        return;
+    }
+#endif
     if (ap.is_born) {  // drawn as if born (1-t) of a step earlier
         memcpy(mid, ap.w, sizeof ap.w);
         for (int i = 0; i < 3; i++) mid[kWPos + i] = fw(wf(ap.w[kWPos + i]) - (1 - t) * ap.born[i]);
@@ -1315,7 +1341,7 @@ void fx_pass_start() {
     if (!g_packet_before.empty()) g_packet_before.clear();  // (records a 40 fps blended record pass replaced: its own blends only)
     if (!g_anm_before.empty()) g_anm_before.clear();
     for (const Applied& a : g_ptcl_applied) write_ptcl(a.ptcl, a.w);
-    g_ptcl_keep = std::move(g_ptcl_applied);
+    g_ptcl_keep.swap(g_ptcl_applied); // FORK: retain both buffers across physical passes
     g_ptcl_applied.clear();
     emtr_restore();  // (the emitter translations drawn at W, back before the pass's executes)
     g_wave_keep = 0;
@@ -1365,6 +1391,14 @@ extern "C" void hook_025AF8A0(Cpu* c) {
     deferred_hold_blend();  // (true 60 steps: the blends after the pass's executes)
     // (already done at the pass start; a blended hold pass has its particles re-applied by now)
     if (!(interp::hold_pass() && !interp::record_pass())) ptcl_restore();
+#if WWHD_DECOMP
+    // FORK: an exact world endpoint can still be one step behind the
+    // particles. Draw that endpoint on a display-only record pass too.
+    if (fork::hybrid::active() && !fork::hybrid::step() && t60::active() && on(1)) {
+        if (interp::record_pass()) ptcl_reapply(1.f);
+        hybrid_emitter_draw();
+    }
+#endif
     if (interp::logic_pass()) fx_step_stats();
     if (interp::logic_pass() && on(32) && g_mono.step == interp::logic_steps() && g_mono.before != g_mono.after &&
         (int16_t)ld16(GD(0x101F4808) + 0x18) == g_mono.after) {
@@ -1514,8 +1548,9 @@ bool frame30_picture(uint32_t p, const PtclState& cur, uint32_t emtr, uint64_t s
     f.stamp = stamp;
     f.age = cur.age;
     if (lag <= 0 || !f.have_prev) return true;
-    const float t = (float)((k >= N ? 0 : N) + k - lag) / (float)N;
-    if (!(t >= 0.0f && t < 1.0f)) return true;
+    const bool hybrid = fork::hybrid::active() && N == 2; // FORK
+    const float t = hybrid ? interp::pass_t() : (float)((k >= N ? 0 : N) + k - lag) / (float)N;
+    if (!(t >= 0.0f && (t < 1.0f || hybrid))) return true;
     uint32_t drawn[kPW];
     memcpy(drawn, cur.w, sizeof drawn);
     for (int c = 0; c < 3; c++) drawn[kWPos + c] = fw(lerp_f(wf(f.prev[c]), wf(f.cur[c]), t));
@@ -1524,6 +1559,10 @@ bool frame30_picture(uint32_t p, const PtclState& cur, uint32_t emtr, uint64_t s
     memcpy(ap.a, cur.w, sizeof ap.a);
     ap.is_born = false;
     ap.extras = false;
+    if (hybrid) { // FORK
+        ap.framePair = true;
+        memcpy(ap.a + kWPos, f.prev, sizeof f.prev);
+    }
     g_ptcl_applied.push_back(ap);
     write_ptcl(p, drawn);
     if (stamp >= g_frame30_sweep + 64) {
@@ -1534,6 +1573,35 @@ bool frame30_picture(uint32_t p, const PtclState& cur, uint32_t emtr, uint64_t s
     return true;
 }
 constexpr float kEmtrBlendJump = 1500.0f;  // (sum of |dx|, |dy|, |dz| over a frame: the fastest movers seen ~100)
+// FORK: a draw without a particle calc still samples the same two physical
+// endpoints. Keep guest addresses only until the group's next simulation.
+struct HybridEmitter {
+    uint32_t address, exact[3], left[3], right[3];
+    float correction[3]{};
+};
+std::vector<HybridEmitter> hybridEmitters;
+void hybrid_emitter_draw_one(const HybridEmitter& e) {
+    auto* cur = (uint32_t*)ppc_ptr(e.address + kEmtrTrans);
+    if (memcmp(cur, e.exact, sizeof e.exact)) return;
+    const float t = interp::pass_t();
+    const float f = fork::hybrid::EffectTime(t > .5f, t).alpha();
+    EmtrApplied ap{e.address};
+    memcpy(ap.exact, e.exact, sizeof ap.exact);
+    float d[3];
+    for (int k=0; k<3; ++k) {
+        d[k] = e.correction[k] * (t > .5f ? 1.f-f : f);
+        ap.drawn[k] = fw(lerp_f(wf(e.left[k]), wf(e.right[k]), f) + d[k]);
+    }
+    if (emtr_follow_ptcl_on() && (d[0] || d[1] || d[2])) emtr_shift_followers(e.address, d);
+    if (memcmp(ap.drawn, cur, sizeof ap.drawn)) {
+        g_emtr_applied.push_back(ap);
+        memcpy(cur, ap.drawn, sizeof ap.drawn);
+    }
+}
+void hybrid_emitter_draw() {
+    for (const auto& e : hybridEmitters) hybrid_emitter_draw_one(e);
+}
+
 // the group's emitters after the step's calc: record the translation; with a lag, draw W's
 void emtr_step(uint32_t mgr, uint32_t group, uint64_t stamp, int lag) {
     int guard = 0;
@@ -1556,7 +1624,30 @@ void emtr_step(uint32_t mgr, uint32_t group, uint64_t stamp, int lag) {
         h.stamp[i] = stamp;
         h.t30[i] = t30;
         memcpy(h.w[i], cur, sizeof h.w[i]);
-        if (lag > 0) {
+        if (fork::hybrid::active() && wwhd_t60_steps == 2 && lag == 1) { // FORK
+            const int a = fork::hybrid::EffectTime::index(h, stamp, 2);
+            const int b = fork::hybrid::EffectTime::index(h, stamp, 1);
+            if (a < 0 || b < 0) continue;
+            HybridEmitter e{emtr};
+            memcpy(e.exact, cur, sizeof e.exact);
+            memcpy(e.left, h.w[a], sizeof e.left);
+            memcpy(e.right, h.w[b], sizeof e.right);
+            const int start = t30 ? a : fork::hybrid::EffectTime::index(h, stamp, 3);
+            const int finish = t30 ? i : b;
+            const int mid = t30 ? b : a;
+            if (!wave && emtr_blend_on() && start >= 0 && h.t30[start] && h.t30[finish] &&
+                !h.t30[mid] && !memcmp(h.w[start], h.w[mid], sizeof e.left)) {
+                for (int k=0; k<3; ++k)
+                    e.correction[k] = .5f * (wf(h.w[finish][k]) - wf(h.w[start][k]));
+            }
+            float jump = 0;
+            for (int k=0; k<3; ++k)
+                jump += std::abs(wf(e.right[k])-wf(e.left[k])) + (t30 ? 2 * std::abs(e.correction[k]) : 0);
+            if (jump < kEmtrBlendJump && (jump || memcmp(e.exact,e.right,sizeof e.right))) {
+                hybridEmitters.push_back(e);
+                hybrid_emitter_draw_one(e);
+            }
+        } else if (lag > 0) {
             const uint64_t want = stamp - (uint64_t)lag;
             // the entries newest first: W's step, the frame end at or before it (e0) and the one after it (e1)
             int jw = -1, j0 = -1, j1 = -1;
@@ -1624,6 +1715,7 @@ uint64_t g_ptcl_step_pass = ~0ull;
 void t60_ptcl_step(Cpu* c) {
     if (g_ptcl_step_pass != interp::pass_count()) {  // (once per pass: every group's calc of the pass comes after it)
         g_ptcl_step_pass = interp::pass_count();
+        hybridEmitters.clear(); // FORK
         ptcl_restore();  // (a blended re-apply of an earlier pass: the calc starts from the exact state)
         t60::particles::count(0);
     }
@@ -1633,6 +1725,7 @@ void t60_ptcl_step(Cpu* c) {
     if (t60::tick30()) ptcl_trace(mgr, group);  // (WWHD_T60_PTCL_TRACE: the frame end)
     const uint64_t stamp = t60::particles::step_stamp();
     const int lag = t60::particles::draw_lag();
+    const bool hybrid = fork::hybrid::active() && wwhd_t60_steps == 2 && lag == 1; // FORK
     for_each_ptcl(mgr, group, [&](uint32_t p, uint32_t emtr) {
         PtclState cur = read_ptcl(p);
         if (frame30_picture(p, cur, emtr, stamp, lag)) return;  // (a 30 Hz particle, drawn between its frame ends)
@@ -1648,6 +1741,28 @@ void t60_ptcl_step(Cpu* c) {
         for (int k = 0; k < 4 && k < h.n; k++) {
             const int j = (h.n - 1 - k) % 4;
             if (h.stamp[j] != want) continue;
+            if (hybrid) { // FORK: the displayed half-step ends one sample behind simulation.
+                const int old = fork::hybrid::EffectTime::index(h, stamp, 2);
+                Applied ap{p};
+                memcpy(ap.w, cur.w, sizeof ap.w);
+                if (old >= 0 && !memcmp(cur.w, h.w[j], sizeof cur.w) &&
+                    !memcmp(cur.w, h.w[old], sizeof cur.w)) return;
+                memcpy(ap.a, h.w[old >= 0 ? old : j], sizeof ap.a);
+                if (old < 0) { // one step since birth, no preceding sample yet
+                    for (int k = 0; k < 3; ++k) {
+                        const int pos = kWPos + k;
+                        const float x = wf(ap.a[pos]), dx = wf(cur.w[pos]) - x;
+                        if (std::abs(dx) < 300.f) ap.a[pos] = fw(x - dx);
+                    }
+                }
+                ap.pairEnd = h.w[j];
+                uint32_t drawn[kPW];
+                ptcl_mid(ap, interp::pass_t(), drawn);
+                g_ptcl_applied.push_back(ap);
+                write_ptcl(p, drawn);
+                t60::particles::count(1);
+                return;
+            }
             if (memcmp(h.w[j], cur.w, sizeof cur.w)) {
                 Applied ap{p};
                 memcpy(ap.w, cur.w, sizeof ap.w);
@@ -1706,7 +1821,11 @@ void t60_ptcl_step(Cpu* c) {
                 ap.extras = false;
                 uint32_t drawn[kPW];
                 memcpy(drawn, cur.w, sizeof drawn);
-                for (int k = 0; k < 3; k++) drawn[kWPos + k] = fw(wf(cur.w[kWPos + k]) - d[k]);
+                if (hybrid) { // FORK: retain the birth velocity on extra draws.
+                    ap.newPair = true;
+                    memcpy(ap.born, d, sizeof d);
+                    ptcl_mid(ap, interp::pass_t(), drawn);
+                } else for (int k = 0; k < 3; k++) drawn[kWPos + k] = fw(wf(cur.w[kWPos + k]) - d[k]);
                 g_ptcl_applied.push_back(ap);
                 write_ptcl(p, drawn);
             }
@@ -1849,6 +1968,12 @@ extern "C" void hook_0282167C(Cpu* c) {
 // JPABaseEmitter::calc: the emitter's centre and scale (static emitter info) after its step
 extern "C" void hook_0281FE40(Cpu* c) {
     uint32_t e = c->r[3];
+#if WWHD_DECOMP
+    // FORK: see JPABaseEmitter::init. Pool slots can be reused on
+    // consecutive steps, even by two instances of the same effect.
+    if (fork::hybrid::active() && e && ldf32(e + 0x194) == 0 && ldf32(e + 0x198) == 0)
+        g_emtr_hist.erase(e);
+#endif
     f_0281FE40_orig(c);
     if (!interp::enabled()) return;
     EmtrRec& r = g_emtr[e];
@@ -3149,6 +3274,10 @@ void fx_ss_reset() {
 #if WWHD_DECOMP
     g_emtr_applied.clear();
     g_emtr_hist.clear();
+    hybridEmitters.clear(); // FORK: never reuse history across a load
+    g_ptcl_hist.clear();
+    g_frame30.clear();
+    g_ptcl_hist_sweep = g_frame30_sweep = g_emtr_hist_sweep = 0;
 #endif
     g_ptcl_keep.clear();
     g_emtr.clear();

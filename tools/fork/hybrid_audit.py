@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""FORK: Read-only WWHD source inventory and timing regression checks.
+
+Counts are source files, not actors. --list prints every actor unit with
+markers and the first decision site per category. Unmarked files are review
+candidates (they may inherit gates). Checks pin ordered code in named bodies,
+without preprocessing or inferring runtime coverage.
+"""
+
+import argparse
+from collections import Counter
+from pathlib import Path
+import re
+import sys
+
+
+SOURCE = Path(__file__).resolve().parents[2] / "decomp/wwhd_src"
+LEX = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
+
+
+def code(text):
+    return LEX.sub(lambda m: "\n" * m[0].count("\n") or " ", text)
+
+
+def body(source, function):
+    match = re.search(r"\b" + re.escape(function) + r"\s*\([^;{}]*\)\s*\{", source)
+    if not match:
+        raise ValueError(f"missing definition {function}")
+    depth = 1
+    for brace in re.finditer(r"[{}]", source[match.end():]):
+        depth += 1 if brace[0] == "{" else -1
+        if not depth:
+            return match.end(), source[match.end():match.end() + brace.start()]
+    raise ValueError(f"unterminated {function}")
+
+
+def check(source, function, patterns):
+    start, block = body(source, function)
+    offset = 0
+    lines = []
+    for pattern in patterns:
+        match = re.search(pattern, block[offset:])
+        if not match:
+            raise ValueError(f"{function} missing or reordered /{pattern}/")
+        token = match.start() + len(match[0]) - len(match[0].lstrip())
+        lines.append(source.count("\n", 0, start + offset + token) + 1)
+        offset += match.end()
+    return lines
+
+
+def profiles(header):
+    array = re.search(r"\bkT60Converted\s*\[\s*\]\s*=\s*\{([^{}]*)\}", header)
+    if not array:
+        raise ValueError("missing kT60Converted")
+    values = [int(item.strip(), 0) for item in array[1].split(",") if item.strip()]
+    if not values or len(set(values)) != len(values) or min(values) <= 0:
+        raise ValueError("empty, duplicate or invalid converted profile")
+    return set(values)
+
+
+# Profile numbers from include/true60.h. The list grants eligibility, not
+# per-step logic: e.g. the switch executes through t60w::Guard.
+GUARD = (r"^\s*t60w::Guard<[^;]+>\s+t60g\([^;]+;", r"^\s*if\s*\(t60g\.skip\)\s*return\s+(?:true|TRUE|1);")
+ACTOR = "d/actor/d_a_"
+CHECKS = [
+    (None, "f_ap/f_ap_game.cpp", "fapGm_Execute",
+     r"if\s*\(fork60::step\(\)\)\s*\{[^{}]*jst_t60::step_begin", r"if\s*\(fork60::step\(\)\)\s*t60_step_counter_advance"),
+    (None, "d/d_s_play_8.cpp", "dScnPly_Draw",
+     r"simulate\s*=\s*fork60::step\(\)", r"if\s*\(simulate\)\s*\{\s*dScnPlyAPI_moveCollision",
+     r"if\s*\(simulate\)\s*dScnPlyAPI_clearCollision",
+     r"if\s*\(simulate\)\s*dScnPlyAPI_checkRoomDrawArea"),
+    (None, "d/d_stage_4.cpp", "dStage_roomControl_c_checkDrawArea",
+     r"fork60::enabled\(\) && t60::steps\(\) == 2 \? 4 : 8", r"chaseUC\([^;]*target, amount\)"),
+    (None, "d/d_cc_mass_s.cpp", "dCcMassS_MngNative::Set",
+     r"fork60::enabled\(\)[^;]*!t60::tick30\(\)[^;]*return;", r"massRandom\("),
+    (None, "d/d_cc_s.cpp", "dCcS::MoveAfterCheck",
+     r"!t60::tick30\(\) && fork60::contact::active\(\)", r"fork60::contact::solve\("),
+    (None, "f_pc/f_pc_executor.cpp", "fpcEx_Execute",
+     r"t60_converted\([^;]+&&\s*!t60_held", r"if\s*\(!converted\s*&&\s*!t60::tick30\(\)\)\s*\{\s*return FALSE"),
+    (None, "include/d/actor/d_a_player_t60.h", "lkT60_countStep", r"t60::dt\(\) == 1\.0f \|\| t60::first_step\(\)"),
+    (None, "include/d/actor/d_a_tn_t60.h", "tn_t60_xdecide", r"return bk_t60_end\(\)"),
+    (None, "include/d/actor/d_a_bk_t60.h", "bk_t60_end", r"t60::dt\(\) == 1\.0f \|\| t60::tick30\(\)"),
+    (0xA8, ACTOR + "player_main_07.cpp", "daPy_lk_c::procTactWait",
+     r"beatStep\s*=\s*lkT60_countStep\(\)", r"if\s*\(beatStep && [^{]+\{\s*Link07_tactMetronomePlay",
+     r"p0 > 0 && lkT60_countStep\(\)", r"Link07_tactJudge\("),
+    (0xA8, ACTOR + "player_main_07.cpp", "daPy_lk_c::procTactPlay",
+     r"lk07_tactAmbientStep\(\)", r"lk07_tactMsgDecides\(\)\s*&& checkEndMessage", r"Link07_saveTactSongResult"),
+    (0x138, ACTOR + "swtact.cpp", "daSwTact_c::_execute", *GUARD,
+     r"WIND_WAKER_CONDUCT", r"tactMusic", r"dComIfGs_onSwitch"),
+    (0x136, ACTOR + "swattack.cpp", "daSwAt_c::_execute", *GUARD, r"ChkAtType", r"dComIfGs_onSwitch"),
+    (0x1C3, ACTOR + "swhit0.cpp", "daSwhit0_Execute", *GUARD, r"actionOffWait", r"actionOnTimer"),
+    (0xBE, ACTOR + "st.cpp", "daSt_Execute", *GUARD, r"damage_check\("),
+    (0xBD, ACTOR + "bk_exec.cpp", "daBk_Execute", r"bk_t60_calc_restore", r"damage_check\(",
+     r"bk_t60_note_before_move", r"Bk_move\("),
+    (0xBC, ACTOR + "mo2_exec.cpp", "daMo2_Execute", r"damage_check\(", r"mo2_t60_note_before_move", r"Mo2_move\("),
+    (0xBF, ACTOR + "tn.cpp", "tn_attackCircle", r"if\s*\(!tn_t60_xdecide\(\)\)\s*return false;", r"tn_checkCutCharge"),
+    (0xBF, ACTOR + "tn.cpp", "daTn_Execute", r"mo2_t60_ai_state", r"bk_t60_first\(\) \|\| damage.hitPart",
+     r"updateKnockback", r"mo2_t60_ai_note"),
+]
+
+SITES = {
+    "hybrid": r"\bfork60::(?:enabled|step)\(",
+    "whole": r"\bt60w::Guard\s*<",
+    "timing": r"\b\w*[Tt]60\w*(?:::|\s*\()",
+    "switch": r"\b\w*(?:onSwitch|offSwitch|isSwitch|tactJudge)\(",
+    "combat": r"\b\w*(?:ChkTgHit|ChkAtHit|damage_check|DamageCheck|checkAttackHit)\(",
+    "rng": r"\bcM_rnd\w*\(",
+    "timer": r"\b\w*[Tt]imer\w*(?:\[[^]]+\])?\s*(?:--|\+\+|[-+]=)",
+}
+
+
+def audit(root, listing=False):
+    converted = profiles(code((root / "include/true60.h").read_text(encoding="utf-8")))
+    print(f"kT60Converted: {len(converted)} unique profiles")
+    world = code((root / "include/d/d_s_play_t60.h").read_text(encoding="utf-8"))
+    systems = set(re.findall(r"kT60W_(\w+)\s*=\s*1u\s*<<", world))
+    mask = re.search(r"kT60WorldConverted\s*=\s*([^;]+);", world)
+    if not systems or not mask or not re.fullmatch(r"kT60W_\w+(?:\s*\|\s*kT60W_\w+)*\s*", mask[1]):
+        raise ValueError("unrecognized world mask")
+    enabled = set(re.findall(r"kT60W_(\w+)", mask[1]))
+    if not enabled <= systems:
+        raise ValueError("unknown world mask bits")
+    print("World mask includes", *sorted(enabled), "| excludes", *sorted(systems - enabled))
+    failures = 0
+    for profile, name, function, *patterns in CHECKS:
+        try:
+            if profile and profile not in converted:
+                raise ValueError(f"missing converted profile {profile:04X}")
+            lines = check(code((root / name).read_text(encoding="utf-8")), function, patterns)
+            print(f"OK {name}:{','.join(map(str, lines))} {function}")
+        except (OSError, ValueError) as error:
+            failures += 1
+            print(f"FAIL {name} {error}")
+
+    totals = Counter()
+    actors = sorted((root / "d/actor").glob("*.cpp"))
+    for path in actors:
+        src = code(path.read_text(encoding="utf-8"))
+        sites = {key: src.count("\n", 0, m.start()) + 1 for key, pattern in SITES.items()
+                 if (m := re.search(pattern, src))}
+        totals.update(sites.keys())
+        review = bool(sites) and not sites.keys() & {"hybrid", "whole", "timing"}
+        totals["review"] += review
+        if listing:
+            print(path.name, "review" if review else "-", *(f"{k}:{v}" for k, v in sites.items()))
+    print(f"{len(actors)} actor files (overlapping markers)", *(f"{k}={totals[k]}" for k in (*SITES, "review")))
+    print(f"{failures}/{len(CHECKS)} source checks failed. Static markers only; verify behavior with paired captures.")
+    return int(bool(failures) or not actors)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true", help="show actor file and line inventory")
+    try:
+        sys.exit(audit(SOURCE, parser.parse_args().list))
+    except (OSError, ValueError) as exc:
+        sys.exit(f"FAIL {exc}")

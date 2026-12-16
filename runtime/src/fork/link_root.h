@@ -58,7 +58,7 @@ inline void record(State& s, uint32_t proc, uint32_t id, double time, const floa
 
 // The move (d) at world time w: the curve's place minus the place as drawn from the steps (linear between the two kept
 // steps around w). False: no move.
-inline bool offset(const State& s, double w, bool frameBlend, float d[3]) {
+inline bool offset(const State& s, double w, bool frameBlend, float d[3], bool physical = false) {
     constexpr double kEps = t60::draw::hist::kEps;
     const Steps& st = s.steps;
     if (st.size() < 2) return false;
@@ -85,7 +85,9 @@ inline bool offset(const State& s, double w, bool frameBlend, float d[3]) {
         // between frame ends. Apply only the curve's residual to those.
         const float base = frameBlend ? c : sa[i] + p.f * (sb[i] - sa[i]);
         c += shift[i];
-        d[i] = c - base;
+        // A physical carrier follows its sampled arc. Frame-based skeletons
+        // need the midpoint restored; step-based ones already have it.
+        d[i] = physical ? (sa[i] + p.f * (sb[i] - sa[i])) - base : c - base;
         if (!(std::fabs(d[i]) <= kCut)) return false;
     }
     return true;

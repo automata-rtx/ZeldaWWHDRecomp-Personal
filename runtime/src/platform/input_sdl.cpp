@@ -19,6 +19,11 @@ namespace gx2 { void checkpoint_vulkan_caches(); void checkpoint_present_observe
 #endif
 // SDL3 keyboard/gamepad input. Stable key IDs preserve existing controls.json mappings.
 #include "input_sdl.h"
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#include "fork/hybrid_buttons.h"
+#include "t60/t60.h"
+#endif
 #include "overlay_trace_sdl.h"
 #include "overlay/window_target.h"
 #include "gfx/display_modes.h"
@@ -163,6 +168,9 @@ static bool controller_values_live(){return true;}
 static bool controller_values_live(){return controllers_live();}
 #endif
 static PadState g_pad;
+#if WWHD_DECOMP
+static fork::hybrid::Buttons g_hybridButtons; // FORK
+#endif
 static float g_values[input_map::kPadCount]={};
 static bool g_touch=false;static float g_tx=0,g_ty=0;
 static std::map<SDL_JoystickID,SDL_Gamepad*> g_controllers;
@@ -1386,6 +1394,11 @@ void update(){
  // (not while the settings overlay or the text prompt takes the buttons: Start acts there)
  {static bool plus=false;const bool now=(state.buttons&input::kPlus)!=0;if(now&&!plus&&!overlay::blocks_input())gfx::display_plus_pressed();plus=now;}
  std::lock_guard lk(g_mu);std::copy(std::begin(v),std::end(v),g_values);g_pad=state;g_infos=std::move(infos);
+#if WWHD_DECOMP
+ if (fork::hybrid::active())
+     g_hybridButtons.sample(fork::hybrid::epoch(), SDL_GetTicks(), state.buttons,
+                            live && gameplay_focused() && !overlay::blocks_input());
+#endif
  if(!overlay::blocks_input()&&!getenv("WWHD_NO_HOST_INPUT")){motion::poll_recalibrate(game,g_keys);screenshot::poll_controller(game);}
 }
 void prompt_text(const std::u16string& initial,int max_len,std::function<void(bool,std::u16string)> done){std::lock_guard lk(g_mu);g_initial=initial;g_pending_max_len=std::max(0,max_len);if(g_initial.size()>(size_t)g_pending_max_len)g_initial.resize(g_pending_max_len);g_pending=std::move(done);}
@@ -1640,6 +1653,20 @@ void set_pro_controller(bool on) {
         if (auto fn = g_controller_listener.load()) fn(on);
 }
 
+#if WWHD_DECOMP && defined(_WIN32)
+// FORK: copy the latest mapped axes only. read() also consumes queued
+// buttons, wheel notches and camera movement and runs gameplay filters.
+bool hybrid_axes(PadState& pad, PadState& keys) {
+    static const bool disabled = getenv("WWHD_NO_HOST_INPUT") != nullptr;
+    if (disabled || overlay::blocks_input() || !gameplay_focused()) return false;
+    std::lock_guard lk(g_mu);
+    if (g_done) return false;
+    pad = g_pad;
+    keys = input_map::keyboard_state(input_map::current(), g_keys);
+    return true;
+}
+#endif
+
 PadState read() {
     static const std::vector<Press> script = scripted();
     static const std::vector<Stick> sticks = scripted_stick();
@@ -1656,6 +1683,13 @@ PadState read() {
                 for (int c : p.codes) if (c < 256) g_script_keys[c] = true;
     }
     PadState k = keyboard_state(!no_host), s = g_pad;
+#if WWHD_DECOMP
+    if (fork::hybrid::active() && !no_host) {
+        if (gameplay_focused() && !overlay::blocks_input())
+            s.buttons = g_hybridButtons.take(fork::hybrid::epoch(), SDL_GetTicks(), s.buttons, t60::steps_run());
+        else g_hybridButtons = {};
+    }
+#endif
     if (no_host) s = PadState{};
     // debug: WWHD_TEST_PAD_GAME=1 also plays WWHD_TEST_PAD's held inputs into the game as one controller with
     // the shared bindings (scripted controller runs; WWHD_TEST_PAD alone reaches only the overlay)

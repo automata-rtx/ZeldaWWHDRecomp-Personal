@@ -16,6 +16,7 @@
 #if WWHD_DECOMP
 #include "t60/t60.h"  // (Frame rate: true logic, saved as t60Steps)
 #include "fork/motion.h" // FORK
+#include "fork/hybrid.h" // FORK
 #endif
 #include "framegen.h"
 #include "overlay/hostui.h"
@@ -270,6 +271,11 @@ void graphics_changed() {
     put("displayVrr", {"WWHD_DISPLAY_VRR"}, interp::vrr_chosen() ? "1" : "0");  // 90 fps: FreeSync / G-Sync display
 #if WWHD_DECOMP
     put("t60Steps", {"WWHD_T60_STEPS"}, std::to_string(t60::requested_n()));  // true logic: steps per 30 Hz frame
+    // FORK: keep the normal rate above as the return choice. A forced run leaves both keys untouched.
+    if (!fork::hybrid::forced()) {
+        put("fork.hybrid60", {}, fork::hybrid::requested() ? "1" : "0");
+        put("fork.hybridFps", {}, std::to_string(fork::hybrid::fps()));
+    }
     put("fork.smoothStride", {}, fork::motion::smoothStride.load() ? "1" : "0"); // FORK
     put("fork.smoothFreeCamera", {}, fork::motion::smoothFreeCamera.load() ? "1" : "0"); // FORK
 #endif
@@ -354,6 +360,13 @@ void load_saved_options() {
     if (saved("displayVrr", {"WWHD_DISPLAY_VRR"})) interp::set_vrr_chosen(num("displayVrr") != 0);
 #if WWHD_DECOMP
     if (saved("t60Steps", {"WWHD_T60_STEPS"})) t60::load_saved_n((int)num("t60Steps"));  // (WWHD_T60_STEPS wins)
+    // FORK: restore the ordinary rate first. Remember the cap even when hybrid is off.
+    if (!fork::hybrid::forced() && (v.count("fork.hybrid60") || v.count("fork.hybridFps"))) {
+        const char* value = v["fork.hybridFps"].c_str();
+        char* end;
+        const long cap = std::strtol(value, &end, 10);
+        fork::hybrid::request(v["fork.hybrid60"] == "1", end == value || *end ? 120 : int(std::clamp(cap, 60L, 240L)));
+    }
     if (saved("fork.smoothStride", {})) fork::motion::smoothStride.store(num("fork.smoothStride") != 0); // FORK
     if (saved("fork.smoothFreeCamera", {})) fork::motion::smoothFreeCamera.store(num("fork.smoothFreeCamera") != 0); // FORK
 #endif

@@ -1,6 +1,10 @@
 #include "../gamepad_backdrop.h"
 #include "fork/character_light.h" // FORK
 #include "fork/bloom.h" // FORK
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+#include "fork/hybrid.h" // FORK
+#include "fork/hybrid_present.h"
+#endif
 #include "latency_test.h"
 #include "gamepad_backdrop.h"
 #include "background_shaders.h"
@@ -1735,6 +1739,13 @@ static int64_t framegenDue = 0;
 static interp::pacing::EvenSchedule evenSchedule;
 static uint32_t evenPresentInterval = 0;  // of the frame being swapped (ns; 0: no schedule)
 static bool evenPresentHold = false, evenPresentSwap = false;
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+// FORK: only the primary present inside swap() can take part. Never sample
+// held, generated or pipeline-repeat pictures, or game-thread pass state.
+static fork::hybrid::Presentation hybridTV;
+static bool hybridSample = false;
+static int64_t hybridAcquireNs = 0;
+#endif
 static uint64_t evenFrames = 0, evenHeldPresents = 0, evenForcedPresents = 0, evenHeldNs = 0;
 static int64_t even_now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2961,7 +2972,17 @@ static VkResult queue_present(Screen &s, VkSwapchainKHR swapchain, uint32_t inde
 #endif
     std::lock_guard<std::mutex> queueLock(graphics_queue_mutex());
     send_hdr_metadata(s, swapchain);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    // FORK: time just the driver call, after any worker/lock waits.
+    const int64_t start = evenPresentSwap && hybridSample && &s == &R.tv ? even_now_ns() : 0;
+#endif
     VkResult result=vkQueuePresentKHR(R.queue, &pi);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (start && result == VK_SUCCESS) {
+      const auto end = even_now_ns();
+      hybridTV.shown(end, hybridAcquireNs, end - start);
+    }
+#endif
 #ifdef __ANDROID__
     if(secondary)result=secondary_present_result(result);
 #endif
@@ -3147,6 +3168,15 @@ static bool present(Screen &s) {
   // The GamePad may run at a different refresh rate or stop consuming images
   // entirely. Never wait for its compositor on the main render thread.
   const bool secondary = &s == &R.drc;
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+  // FORK: before reserving a semaphore or acquiring an image. A skipped
+  // present still reaches swap's normal flush, retirement and R.completed.
+  using Presentation = fork::hybrid::Presentation;
+  const bool sample = evenPresentSwap && hybridSample && !secondary;
+  const auto action = sample ? hybridTV.begin(fork::hybrid::epoch(), s.swapchainGeneration,
+                                              R.frame, even_now_ns()) : Presentation::wait;
+  if (action == Presentation::skip) return false;
+#endif
   AsyncPresentState &ap = asyncPresent[&s == &R.tv ? 0 : 1];
 #ifdef __ANDROID__
   SecondaryPresentFence* presentFence=nullptr;
@@ -3247,15 +3277,29 @@ static bool present(Screen &s) {
 #ifdef WWHD_VK_SMOOTH
     const frame_breakdown::Scope acquirePart(&s == &R.tv ? frame_breakdown::Acquire : frame_breakdown::kParts);  // (frame_breakdown.h)
 #endif
-    const auto result = vkAcquireNextImageKHR(R.device, s.swapchain, present_acquire_timeout(secondary),
+    uint64_t timeout = present_acquire_timeout(secondary);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    // FORK: use the existing NOT_READY/TIMEOUT path. Once acquired, always
+    // consume the semaphore, submit and present the image as usual.
+    if (action == Presentation::poll) timeout = 0;
+    const int64_t start = sample ? even_now_ns() : 0;
+#endif
+    const auto result = vkAcquireNextImageKHR(R.device, s.swapchain, timeout,
                                 acquireSemaphore, VK_NULL_HANDLE, &index);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (sample) hybridAcquireNs = even_now_ns() - start;
+#endif
     if (handoff_trace::enabled()) handoff_trace::emit(handoff_trace::Lane::Producer, handoff_trace::Kind::AcquireEnd, 0, R.frame, &s == &R.tv ? 1 : 2, uint64_t(int64_t(result)));
     return result;
   }, rprof::kWaitAcquire);
   // No image was acquired and the semaphore remains unsignalled. Leave it
   // available for another frame; submitting a wait here would deadlock.
-  if (ar == VK_NOT_READY || ar == VK_TIMEOUT)
+  if (ar == VK_NOT_READY || ar == VK_TIMEOUT) {
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (sample) hybridTV.unavailable(); // FORK
+#endif
     return false;
+  }
   if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
     s.resize = true;
     return false;
@@ -4246,6 +4290,16 @@ void swap() {
     swapPhaseTiming[0].ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now()-swapPhaseStarted).count();
   }
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+  // FORK: keep the original path for overlays (including guest HUD textures),
+  // screenshots, present observation, multiple windows and other present modes.
+  hybridSample = fork::hybrid::active() && !overlayFrame.draw && !overlay::guesthud::active() &&
+      !plan.drc_window && !plan.drc_only &&
+      pendingShots.empty() && !present_capture_requested() && !presentObservation &&
+      !latency_test::on() && !firstPicture.armed && !heldPresent.pending &&
+      !evenPresentInterval && !reproj::enabled() && async_present() &&
+      R.tv.presentMode == kPresentFifo && !R.tv.resize && present_acquire_timeout(false) != 0;
+#endif
   evenPresentSwap = true;  // (repeated frames while a pipeline compiles are never held)
   bool tvShown = false;
   try { timed_call(swapPhaseTiming[1],[&] { tvShown = present(R.tv);return VK_SUCCESS; }); } catch (...) { evenPresentSwap = false; throw; }
