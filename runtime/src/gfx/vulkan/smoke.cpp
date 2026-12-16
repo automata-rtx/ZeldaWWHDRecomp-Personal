@@ -1,4 +1,5 @@
 #include "record_worker.h"
+#include "fork/bloom.h" // FORK
 #include "pass.h"
 #ifdef __ANDROID__
 #include "overlay/overlay.h"
@@ -478,6 +479,10 @@ void depth_copy_check() {
 // the internal resolution once the chain has left it. After the chain has been idle (the pause
 // menu), its helper pass drawing a level first keeps the level as it is.
 void bloom_chain_size_check() {
+ // FORK: test both modes regardless of the user's saved setting.
+ auto& quality=fork_bloom::state;
+ const bool requested=quality.requested.exchange(false), active=quality.active.exchange(false);
+ const unsigned seen=quality.seen.exchange(0);
  set_res_scale(2);latch_res_scale();
  const gfx::SizeRequest chain=gfx::size_request(gfx::ProgramKind::BloomChain),
                         helper=gfx::size_request(gfx::ProgramKind::BloomHelper);
@@ -497,6 +502,21 @@ void bloom_chain_size_check() {
  require(find_or_create_surface(d,true)==level&&level->image==image,"the chain's helper pass after an idle chain resized a level");
  d.sizeRequest={};
  require(find_or_create_surface(d,true)==level&&level->image==image,"the helper pass did not renew the chain's claim");
+ // FORK: switch with the same live object, including a helper-first resume.
+ quality.requested=true;
+ quality.observe(fork_bloom::Extract);quality.observe(fork_bloom::Horizontal);
+ require(!quality.latch(),"partial shader coverage enabled high-res bloom");
+ quality.observe(fork_bloom::Vertical);
+ require(quality.latch(),"complete chain did not enable high-res bloom");
+ d.sizeRequest=helper;R.frame+=80;
+ require(find_or_create_surface(d,true)==level&&level->extent.width==180&&level->extent.height==99,
+         "3x bloom did not resize an existing level on resume");
+ d.sizeRequest=chain;quality.requested=false;
+ require(find_or_create_surface(d,true)==level&&level->extent.width==180,"bloom changed size mid-frame");
+ ++R.frame;quality.latch();
+ require(find_or_create_surface(d,true)==level&&level->extent.width==60&&level->extent.height==33,
+         "original bloom did not restore the console-sized level");
+ quality.seen=seen;quality.requested=requested;quality.active=active;
  set_res_scale(1);latch_res_scale();
  fprintf(stderr,"[renderer smoke] bloom chain targets keep the console's size until the chain leaves them\n");
 }

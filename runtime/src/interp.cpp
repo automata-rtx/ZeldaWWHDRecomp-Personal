@@ -171,7 +171,18 @@ static std::atomic<bool> g_on{[] {
     }
     return e ? atoi(e) != 0 : g_env_fps != 0;
 }()};
-bool interp_on() { return g_on.load(std::memory_order_relaxed) && !mods::fast_forward_active(); }
+// FORK: settings can change on another thread between passes. Keep a started
+// true-logic frame alive through its final execute. mode() still reports
+// the user's selection to the settings UI.
+#if WWHD_DECOMP
+static std::atomic<bool> g_finish_frame{false};
+#endif
+bool interp_on() {
+#if WWHD_DECOMP
+    if (g_finish_frame.load(std::memory_order_relaxed)) return true;
+#endif
+    return g_on.load(std::memory_order_relaxed) && !mods::fast_forward_active();
+}
 // the pass structure below: logic passes and in-between "hold" passes (frame interpolation)
 bool enabled() { return interp_on(); }
 int fps() { return g_fps.load(std::memory_order_relaxed); }  // the chosen rate
@@ -337,8 +348,8 @@ void set_mode(int m) {
         m = 1;
     }
     if (m) framegen::set_chosen(false);  // (one 60 fps mode at a time: 60 fps (generated) goes)
-    g_on = false;
     if (m == 1) set_enabled(true);
+    else g_on = false;  // FORK: avoid transiently disabling the schedule during rate changes
 }
 // menus and the 6 key: frame interpolation at f on, or off if it is on at f already
 void toggle_fps(int f) {
@@ -2036,6 +2047,9 @@ void ss_reset() {
         std::lock_guard<std::mutex> lk(g_ubo_mu);
         g_ubo_done.clear();
     }
+#if WWHD_DECOMP
+    g_finish_frame.store(false, std::memory_order_relaxed);  // FORK: the loaded state replaces the old frame
+#endif
     g_record_passes += 8;  // step-stamped histories (models, effects) no longer match
     g_hold_next = false;
     g_phase = 0;
@@ -2640,7 +2654,11 @@ extern "C" void hook_0203593C(Cpu* c) {
     mods::hud_service(c);  // the boost bar and climb wheel fade out over the game's menus, events, messages; the
                            // item menu's focus watch and #336 stop-gap (hud_gate.cpp)
     const bool was_fast_forward = mods::fast_forward_active();
-    mods::fast_forward_service();
+#if WWHD_DECOMP
+    // FORK: entering fast-forward drops all outstanding passes. Wait for the frame boundary.
+    if (!g_finish_frame.load(std::memory_order_relaxed))
+#endif
+        mods::fast_forward_service();
     const bool ff_transition = was_fast_forward != mods::fast_forward_active();
     g_passes++;
     // test aid: WWHD_INTERP_AT_STEP=n switches interpolation on after n frames
@@ -2724,6 +2742,7 @@ extern "C" void hook_0203593C(Cpu* c) {
         }
 #if WWHD_DECOMP
         t60::pass_begin(true, true, g_phase, g_step_n + 1, g_logic_steps);  // (a step of true 60, or a plain in-between pass)
+        if (t60::sub_step()) g_finish_frame.store(true, std::memory_order_relaxed);  // FORK
         t60::draw::pass_start(g_passes);
         // (a step of true 60: its converted processes execute on this pass and see the exact values; the blends go in
         // when the play scene's draw starts, interp_fx.cpp fx_hold_blend_deferred)
@@ -2801,6 +2820,10 @@ extern "C" void hook_0203593C(Cpu* c) {
         passlog::end_pass(g_passes, g_logic_steps, false, 0, g_step_n + 1, pass_t(), (double)g_logic_steps - 1.0 + pass_t());
     }
     g_record_logic = false;
+#if WWHD_DECOMP
+    g_finish_frame.store(false, std::memory_order_relaxed);  // FORK: all steps accounted for
+    if (!enabled()) { g_hold_next = false; return; }
+#endif
     after_pass(0);  // g_hold_next: an in-between pass follows (always, unless paced)
     static uint64_t n = 0, t0 = timebase::now(), f0 = 0;
     if (++n % 300 == 0) {

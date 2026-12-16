@@ -44,6 +44,8 @@ inline bool dialog(bool open, motion::Settings& g, bool back) {
         }
     }
     if (motion::env_override()) note("WWHD_GYRO=%s overrides the saved source.", getenv("WWHD_GYRO"));
+    // FORK: keep live diagnostics by the source, above the tuning controls.
+    ImGui::TextUnformatted(motion::status().c_str());
     if (g.source == motion::kOff && motion::gyro_controllers() > 0) note("A controller with a gyro is connected: choose Controller gyro to use it.");
     if (g.source == motion::kController || g.source == motion::kCemuhook || g.source == motion::kDevice || g.source == motion::kAuto) {
         ImGui::AlignTextToFramePadding();
@@ -120,10 +122,6 @@ inline bool dialog(bool open, motion::Settings& g, bool back) {
          "the gyro's offset is learnt anew. The button or key also reaches the game if the controls use it; pick "
          "a free one.");
     if (ImGui::Button("Recalibrate now")) motion::recalibrate();
-    const std::string status = motion::status();
-    flow::next(flow::text(status.c_str()));
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted(status.c_str());
     ImGui::PopTextWrapPos();
     popup::body_end();
     // the footer: always on screen

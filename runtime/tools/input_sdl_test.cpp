@@ -690,6 +690,7 @@ static int steam_overlay_test(){
       "(held inputs let go, rumble stops, the press that closed it stays Steam's), resume after; background option and desktops as before: passed");
  return 0;
 }
+#include "fork/controller_gyro_test.h"  // FORK: virtual Steam Controller, no game or hardware
 int main(int argc,char** argv){
  // Physical controllers stay out (a plugged-in WUP-028 reaches SDL through libusb): only the virtual pads count.
  for(const char* backend:{SDL_HINT_JOYSTICK_HIDAPI,SDL_HINT_JOYSTICK_RAWINPUT,SDL_HINT_XINPUT_ENABLED,SDL_HINT_JOYSTICK_WGI,
@@ -700,6 +701,7 @@ int main(int argc,char** argv){
  if(argc>1&&std::string(argv[1])=="--background")return background_controllers();
  if(argc>1&&std::string(argv[1])=="--focus")return focus_rule();
  if(argc>1&&std::string(argv[1])=="--deck-gyro")return deck_gyro();
+ if(argc>1&&std::string(argv[1])=="--controller-gyro")return controller_gyro_test();  // FORK
  if(argc>1&&std::string(argv[1])=="--steam-overlay")return steam_overlay_test();
  if(argc>1&&std::string(argv[1])=="--home-button")return home_button_test();
  SDL_SetHint(SDL_HINT_VIDEO_DRIVER,"dummy");

@@ -172,6 +172,9 @@ inline float res_scale() { return g_backend->res_scale(); }
 inline void set_res_scale(float f) { g_backend->set_res_scale(f); }
 inline int ao_mode() { return g_backend->ao_mode(); }
 inline void set_ao_mode(int m) { g_backend->set_ao_mode(m); }
+// FORK: Vulkan contact shading, independent of the AO sampling fixes.
+float ao_strength();
+void set_ao_strength(float strength);
 inline bool ao_hires() { return g_backend->ao_hires(); }
 inline void set_ao_hires(bool v) { g_backend->set_ao_hires(v); }
 inline bool aniso() { return g_backend->aniso(); }

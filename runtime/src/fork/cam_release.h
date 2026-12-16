@@ -1,4 +1,4 @@
-// FORK (docs/fork/hfr-sky-sea.md F8): the camera's release tail under true logic (decomp build).
+// FORK (docs/fork/hfr-sky-sea.md#camera-release): the camera's release tail under true logic (decomp build).
 //
 // Upstream's rot_newest (t60/t60_draw.cpp camera()) draws the camera's orbit direction from its NEWEST step while the
 // right stick turns it; everything else of the camera is drawn at the world time W, N - 1 steps behind the newest.

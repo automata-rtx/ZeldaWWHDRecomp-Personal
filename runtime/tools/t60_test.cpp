@@ -6,6 +6,8 @@
 #include <cstdio>
 
 #include "t60/t60.h"
+#include "fork/short_frames.h"  // FORK
+#include "fork/motion_test.h"   // FORK
 #include "t60/t60_draw_hist.h"
 #include "t60/t60_test_rng_key.h"
 
@@ -250,7 +252,13 @@ static void test_n3() {
     t60::set_n(3);
     assert(t60::paced_per_frame() && t60::wants_fps() == 90);
     assert(t60::fit_n(3, 3) == 3 && t60::fit_n(3, 2) == 2 && t60::fit_n(3, 4) == 2 && t60::fit_n(3, 6) == 3);
-    assert(t60::fit_n(2, 3) == 2 && t60::fit_n(4, 2) == 4);  // (only the 90 fps choice falls back)
+    // FORK (fork/short_frames.h): a short frame runs at the largest N' >= 2 dividing its passes, not at 1
+    // (upstream: fit_n(4, 2) == 4, then the 30 Hz fallback); with WWHD_FORK_SHORT_FRAMES=0 upstream's values
+    if (fork::short_frames::on())
+        assert(t60::fit_n(2, 3) == 2 && t60::fit_n(4, 2) == 2 && t60::fit_n(4, 3) == 3 && t60::fit_n(4, 6) == 3 &&
+               t60::fit_n(4, 5) == 4 && t60::fit_n(4, 8) == 4);
+    else
+        assert(t60::fit_n(2, 3) == 2 && t60::fit_n(4, 2) == 4);  // (only the 90 fps choice falls back)
     logic(true, 3);
     check(true, false, 1);
     for (int frame = 0; frame < 3; frame++) {
@@ -296,6 +304,7 @@ static void test_n3() {
 }
 
 int main() {
+    fork::test_motion();  // FORK
     test_keyed_frame();
     test_n3();
     test_draw_hist();
@@ -383,7 +392,7 @@ int main() {
     wwhd_t60_world60 = 1;
     for (int k = 1; k < 4; k++) {
         assert(t60::next_pass_step(true, true, k, 4));  // (every step reads)
-    assert(t60::next_pass_step_offset(true, true, k, 4) == (k - 1) / 4.0);
+        assert(t60::next_pass_step_offset(true, true, k, 4) == (k - 1) / 4.0);
         hold(k, 4);
         check(false, true, 4);
         assert(wwhd_t60_first == (k == 1 ? 1u : 0u));  // (one input read per frame: its first step only)
@@ -391,12 +400,32 @@ int main() {
     }
     logic(true, 4);
     check(true, false, 4);
-    // N = 4 with only 2 passes (display capped at 60 Hz): 30 Hz
+    // N = 4 with only 2 passes (display capped at 60 Hz): 30 Hz (FORK, fork/short_frames.h: N 2)
     wwhd_t60_world60 = 1;
-    assert(!t60::next_pass_step(true, true, 1, 2));
-    hold(1, 2);
-    check(false, false, 1);
+    if (fork::short_frames::on()) {
+        assert(t60::next_pass_step(true, true, 1, 2));
+        hold(1, 2);
+        check(false, true, 2);
+    } else {
+        assert(!t60::next_pass_step(true, true, 1, 2));
+        hold(1, 2);
+        check(false, false, 1);
+    }
     logic(true, 2);
+    check(true, false, fork::short_frames::on() ? 2 : 1);
+    // FORK: 120 -> 60 -> 90 -> 120, including the lookahead used by input.
+    for (int passes : {3, 4}) {
+        wwhd_t60_world60 = 1;
+        const int n = passes == 4 || fork::short_frames::on() ? passes : 1;
+        for (int k = 1; k < passes; ++k) {
+            assert(t60::next_pass_step(true, true, k, passes) == (n > 1));
+            assert(t60::next_pass_first(true, true, k, passes) == (n > 1 && k == 1));
+            hold(k, passes);
+            check(false, n > 1, n);
+        }
+        logic(true, passes);
+        check(true, false, n);
+    }
 
     // pad: every read polls; the game sees button changes on live reads, a press between two of them once
     t60::set_n(2);

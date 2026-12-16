@@ -1,4 +1,4 @@
-// FORK: sea and sky under true logic (docs/fork/hfr-sky-sea.md, F1 - F3). Called from interp_fx.cpp (`// FORK:` lines).
+// FORK: sea and sky under true logic (docs/fork/hfr-sky-sea.md#sea-and-cloud-drawing). Called from interp_fx.cpp (`// FORK:` lines).
 //
 // F1 (both modes, decomp fast build): the ripple ("yura") scroll's half-step shift (hook_028E93CC) identified its
 //   PSMTXTrans call by the guest return address, which the decompiled setUniforms does not provide (two PSMTXTrans

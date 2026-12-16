@@ -1,4 +1,6 @@
 #include "../gamepad_backdrop.h"
+#include "fork/character_light.h" // FORK
+#include "fork/bloom.h" // FORK
 #include "latency_test.h"
 #include "gamepad_backdrop.h"
 #include "background_shaders.h"
@@ -4396,6 +4398,9 @@ void swap() {
     // async disk snapshots, non-cache/retired images and driver allocations.
   }
   latch_res_scale();
+  character_light::latch(); // FORK
+  if (fork_bloom::state.latch()) // FORK: the surface and sampling mode change together
+    LOG("[bloom] %s", fork_bloom::state.active.load() ? "3x coverage and dense blur" : "original");
   if(perf_enabled()) {
     ++swapPhaseTiming[4].count;
     swapPhaseTiming[4].ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(

@@ -22,6 +22,12 @@
 #include "t60/t60_draw_attachpic.h"
 #include "t60/t60_world.h"
 #include "fork/cam_release.h"  // FORK: camera release tail (docs/fork/hfr-sky-sea.md F8)
+#include "fork/cam_smooth.h"   // FORK: the camera on a smooth curve (docs/fork/hfr-play-issues.md)
+#include "fork/cam_floor.h"    // FORK: the turned camera on a 30 Hz floor (docs/fork/hfr-play-issues.md)
+#include "fork/link_root.h"    // FORK: Link's place on the camera's curve (docs/fork/hfr-play-issues.md)
+#include "fork/motion.h"       // FORK: consistent camera base and motion diagnostics
+#include "fork/link_hands.h"   // FORK: separately animated wrists
+#include "fork/wall_climb.h"   // FORK: original wall-climb timing
 
 // the decompiled rate gate's table (f_pc/f_pc_executor.cpp, game build only; the runtime-only decomp build has no game
 // units: nothing is converted there)
@@ -206,6 +212,8 @@ struct ModelHist {
     std::deque<std::pair<double, std::vector<float>>> bases;       // the model's base matrix per kept step
 };
 std::unordered_map<uint32_t, ModelHist> g_models;  // by joint block
+fork::link_root::State g_link_root;                // FORK: Link's place per step (fork/link_root.h)
+fork::link_hands::Wrists g_wrists{};              // FORK: final body pose in this pass only
 // (2026-11-24; decomp d/t60_npc_held.h through wwhd_t60_draw_heldrigid): a
 // whole-form NPC that Link carries (Medli, Makar) is placed by him on each step (setGrabItemPos), and its earlier step's
 // held picture drew its skeleton at that step's place; but as a step of its own its matrices entered the
@@ -233,6 +241,7 @@ struct CamHist {
     double rot_stamp = -1.0;
     float rot_w = 0.0f;
     fork::cam_release::State rel;  // FORK: the release tail (fork/cam_release.h)
+    fork::cam_floor::State floor;  // FORK: the frame ends for a turned camera on a 30 Hz floor (fork/cam_floor.h)
     // held event-camera steps, part 2: the newest step's camera as executed (kept in `steps` or not; rot_newest reads it)
     double newest_time = -1.0;
     interp::camera::CamState newest{};
@@ -500,6 +509,7 @@ bool converted(uint32_t proc) { return proc && wwhd_t60_proc_converted((int16_t)
 
 void pass_start(uint64_t pass) {
     g_pass = pass;
+    g_wrists.owner = 0; // FORK
     sweep();
     if (g_log && pass % 600 == 0) fflush(g_log);
 }
@@ -520,6 +530,24 @@ void note_execute(uint32_t proc) {
             if (test[i] == prof) note_picture(proc);
     }
     g_exec[proc] = {step_time(), g_pass, ld32(proc + kProcId)};
+    // FORK: request only at the frame boundary. The normal hold path draws
+    // intermediate poses and releases automatically after the last climb tick.
+    if (wwhd_t60_tick30 && proc == ld32(kPlayInfo + kPlayerPtr) && fork::wall_climb::on()) {
+        static fork::wall_climb::State climb;
+        const uint32_t id = ld32(proc + kProcId);
+        if (climb.request(id, wwhd_t60_frame, ld32(proc + 0x65F0)))
+            wwhd_t60_hold30_request(id);
+    }
+    if (FILE* log = fork::motion::log(); log && proc == ld32(kPlayInfo + kPlayerPtr)) {  // FORK
+        constexpr uint32_t acch = 0x80C;
+        fprintf(log, "%llu L %.5f %u %u %.4f %.4f %d %d %d %.4f %.4f %.4f %u %.4f\n",
+                (unsigned long long)g_pass, step_time(), wwhd_t60_steps, ld32(proc + 0x65F0),
+                wwhd_t60_pad.stick[0], wwhd_t60_pad.stick[1], (int16_t)ld16(proc + 0x6924),
+                (int16_t)ld16(proc + 0x6930), (int16_t)ld16(proc + 0x322), ldf32(proc + 0x318),
+                ldf32(proc + 0x340), ldf32(proc + acch + 0x94), (ld32(proc + acch + 0x28) >> 5) & 1,
+                ldf32(proc + 0x589C));
+        if (g_pass % 120 == 0) fflush(log);
+    }
 }
 void note_picture(uint32_t proc) {
     if (!proc || selected_n() <= 1) return;
@@ -873,6 +901,7 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
     }
     if (picture && g_heldrigid_on && heldrigid_now(proc, id)) heldrigid_move(h, sa.first, sb.first, f, w, out, n);
     // (his attached models at their rigid CL joint as his CL is drawn; RATIOPIC's attached then not)
+    bool frameBlend = false;  // FORK: true only after a successful frame-end placement
     bool ap_done = false;
     if (link_ap && model != ld32(proc + ratiopic::kCLModel) && model != ld32(proc + glide::kShadow) &&
         model != ld32(proc + glide::kGust) && model != ld32(proc + glide::kBafo) && model != ld32(proc + kHboots) &&
@@ -883,6 +912,7 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             double r1, r2, rf;
             const bool rp = ratiopic::active(proc, td, r1, r2, rf);
             ap_done = attachpic::apply(h.steps, c->second.steps, c->second.n, td, rp, out, n);
+            frameBlend = ap_done && rp;  // FORK: rigid attachments may already follow a blended joint
         }
     }
     if (link_rp) {  // (a frame whose blend changed on its earlier steps, drawn between its frame ends)
@@ -890,12 +920,12 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
         const double td = sa.first + f * (sb.first - sa.first);
         if (ratiopic::active(proc, td, F1, F2, fr)) {
             if (model == ld32(proc + ratiopic::kCLModel)) {
-                ratiopic::body(h.steps, F1, F2, fr, out, n);
+                frameBlend = ratiopic::body(h.steps, F1, F2, fr, out, n);  // FORK
             } else if (!ap_done && model != ld32(proc + glide::kShadow) && model != ld32(proc + glide::kGust) &&
                        model != ld32(proc + glide::kBafo)) {
                 auto c = g_models.find(ratiopic::g_cl_jnt);
                 if (c != g_models.end() && c->second.owner == proc && c->second.owner_id == id)
-                    ratiopic::attached(c->second.steps, c->second.n, td, F1, F2, fr, out, n);
+                    frameBlend = ratiopic::attached(c->second.steps, c->second.n, td, F1, F2, fr, out, n);  // FORK
             }
         }
     }
@@ -914,8 +944,17 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
     }
     if (link_cl)  // (Link's cap and hair)
         hat_frameend(h.steps, sa.first + f * (sb.first - sa.first), out, n);
-    if (link_legs)  // (Link's leg IK between the frame ends)
-        leg_frameend(sa.first + f * (sb.first - sa.first), sa.first, sb.first, f, out, n);
+    if (link_legs) {
+        const double td = sa.first + f * (sb.first - sa.first);
+        const double start = std::floor(td + hist::kEps);
+        // FORK: a stride blended from both complete skeletons already
+        // includes the foot placement. Never add a substep IK delta to it.
+        if (frameBlend && fork::motion::smoothStride.load() &&
+            fork::motion::stride_pose(ratiopic::g_hist.poses, start, start + 1.0, true))
+            leg_cache_note(td, out, out, false);
+        else
+            leg_frameend(td, sa.first, sb.first, f, out, n);
+    }
     else if (!g_legpic_nc && proc == ld32(kPlayInfo + kLegPlayer) &&
              (model == ld32(proc + kHboots) || model == ld32(proc + kHboots + 4)))  // (the Iron Boots on the blended feet)
         leg_boots(model == ld32(proc + kHboots) ? 0 : 1, sa.first + f * (sb.first - sa.first), out, n);
@@ -937,6 +976,34 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             if (k.any) apply_carry(k, out, n);
         }
     }
+    // FORK: Link's place on the camera's curve between his frame ends (fork/link_root.h); not while a whole-form carrier
+    // carries him (the carry correction above spreads that motion)
+    if (fork::link_root::on() && proc == ld32(kPlayInfo + kLegPlayer)) {
+        if (!picture) {
+            const uint32_t at = proc + fork::link_root::kActorPos;
+            const float pos[3] = {(float)ldf32(at), (float)ldf32(at + 4), (float)ldf32(at + 8)};
+            fork::link_root::record(g_link_root, proc, id, e->second.time, pos);
+        }
+        bool carried = false;
+        if (g_carry_on) {
+            auto c = g_carry.find(proc);
+            if (c != g_carry.end() && c->second.id == id)
+                for (const CarryEv& ev : c->second.ev) carried = carried || ev.time > w - 2.0;
+        }
+        float d[3];
+        if (!carried && !picture && model != ld32(proc + glide::kShadow) && model != ld32(proc + glide::kGust) &&
+            model != ld32(proc + glide::kBafo) && fork::link_root::offset(g_link_root, w, frameBlend, d))
+            fork::link_root::apply(d, out, n);
+    }
+    // FORK: override matched hand slots after ALL placement, including the root correction.
+    if (proc == ld32(kPlayInfo + kPlayerPtr)) {
+        const uint32_t body = ld32(proc + kCLModel);
+        if (model == body) g_wrists.record(proc, id, body, w, cur, out, n);
+        else if (model == ld32(proc + fork::link_hands::kModel)) g_wrists.apply(proc, id, body, w, cur, out, n);
+    }
+    if (FILE* log = fork::motion::log(); log && n && proc == ld32(kPlayInfo + kPlayerPtr) && model == ld32(proc + kCLModel))
+        fprintf(log, "%llu M %.5f %d %.4f %.4f %.4f\n", (unsigned long long)g_pass, w, (int)frameBlend,
+                interp::joints::word_f(out[3]), interp::joints::word_f(out[7]), interp::joints::word_f(out[11]));
     log_draw(picture ? 'w' : 'm', proc, w, sa.first, sb.first, h.steps.back().first, f, interp::joints::word_f(out[3]),
              interp::joints::word_f(out[7]), interp::joints::word_f(out[11]), out, n);
     return true;
@@ -957,14 +1024,23 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
                          h.steps.back().first < time - hist::kEps;
     const bool turning = earlier && !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player() ||
                                                            (fork::cam_release::on() && h.rel.tail));  // FORK: the tail keeps the turned form
-    const bool held = earlier && ((!g_cam_frameend_nc && !turning) || (!shake.on && !h.steps.back().second.k.on &&
+    // FORK: newest still supplies responsive stick rotation. Centre and distance
+    // stay on the same frame-end curve through a turn, landing and release.
+    // FORK: manualCamera can still be running long after the stick has
+    // centred. Its extrapolated centre disagrees with Link on a curved path.
+    const bool stable = fork::motion::stable_camera() && g_rot_newest && !g_cam_frameend_nc && !g_cam_held_nc &&
+                        fork::motion::stable_base(rot_manual_now(), h.rot_w > 0.0f || (fork::cam_release::on() && h.rel.tail),
+                                                  mods::manual_camera_without_gesture());
+    const bool held = earlier && (stable || (!g_cam_frameend_nc && !turning) || (!shake.on && !h.steps.back().second.k.on &&
                                                                        same_cam(h.steps.back().second.s, cur)));
     if (!held) hist::stamp(h.steps, time, CamStep{cur, shake});
+    if (std::fabs(time - std::round(time)) <= hist::kEps) fork::cam_floor::frame_end(h.floor, time, cur);  // FORK
     if (time >= h.newest_time - hist::kEps) h.newest_time = time, h.newest = cur;
     const hist::Pick p = hist::pick(h.steps, w);
     const CamStep& sa = h.steps[p.a].second;
     const CamStep& sb = h.steps[p.b].second;
     float f = p.f;
+    bool blendedView = false;  // FORK: leave exact views and cuts alone
     if (f == 0.0f) {
         out = sa.s;
     } else {
@@ -979,6 +1055,22 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         }
         if (interp::camera::cam_snap(sa.s, sb.s, last)) out = sb.s, f = 1.0f;  // (a cut: the later step)
         else out = interp::camera::blend_shaken(sa.s, sa.k, sb.s, sb.k, f, false);
+        // FORK: the eye and centre on a smooth curve through the kept steps (fork/cam_smooth.h); not across a cut of
+        // this segment (the blend's own cuts drew sb whole) or of the segment before
+        blendedView = f != 1.0f && !same_cam(out, sb.s);  // FORK
+        if (fork::cam_smooth::on() && blendedView && p.a > 0) {
+            const auto& s0 = h.steps[p.a - 1];
+            float none = 1e30f;
+            const auto base0 = interp::camera::unshake(s0.second.s, s0.second.k);
+            const auto baseA = interp::camera::unshake(sa.s, sa.k);
+            const auto baseB = interp::camera::unshake(sb.s, sb.k);
+            if (!interp::camera::cam_snap(base0, baseA, none)) {
+                auto base = interp::camera::unshake(out, sb.k);
+                fork::cam_smooth::apply(base0.eye, baseA.eye, baseB.eye, base0.center, baseA.center, baseB.center,
+                                        s0.first, h.steps[p.a].first, h.steps[p.b].first, f, base.eye, base.center);
+                out = interp::camera::add_shake(base, sb.k);
+            }
+        }
     }
     if (g_rot_newest) {  // camera draw alignment: the newest step's orbit direction in a manual-yaw episode (above)
         const bool own = !g_cam_held_nc && !g_cam_frameend_nc;  // (part 2: the newest step as executed)
@@ -993,10 +1085,27 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         const interp::camera::CamState& sn = own ? h.newest : h.steps.back().second.s;
         if (h.rot_w > 0.0f && (own ? tn > h.steps[p.a].first + hist::kEps || f != 0.0f : &sn != &sa.s)) {
             float last = 1e30f;
-            if (interp::camera::cam_snap(out, sn, last)) out = sn;  // (a cut between W and the newest step: newest whole)
+            if (interp::camera::cam_snap(out, sn, last)) {
+                out = sn;
+                blendedView = false;  // FORK: preserve the cut's own up vector
+            }
             else rot_from_newest(out, sn, h.rot_w);
         }
     }
+    if (fork::cam_floor::on()) {  // FORK: Link held at 30 Hz on his floor while the camera is turned (fork/cam_floor.h)
+        const uint32_t pl = ld32(kPlayInfo + kLegPlayer);
+        const bool held30 = pl && wwhd_t60_held(ld32(pl + kProcId)) != 0;
+        // (the turn as `turning` counts it, also on the tick30 step's pass: the kept pictures are drawn there too)
+        const bool turned = !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player() ||
+                                                   (fork::cam_release::on() && h.rel.tail));
+        fork::cam_floor::apply(h.floor, !stable && held30 && turned, w, g_pass, out);
+    }
+    // FORK: resolve up against the final orbit, after smoothing and manual rotation.
+    if (blendedView) fork::cam_smooth::finish_up(sa.s.up, sb.s.up, f, out.eye, out.center, out.up);
+    if (FILE* log = fork::motion::log())  // FORK
+        fprintf(log, "%llu C %.5f %.5f %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", (unsigned long long)g_pass,
+                w, time, (int)rot_manual_now(), h.rot_w, out.eye[0], out.eye[1], out.eye[2],
+                out.center[0], out.center[1], out.center[2]);
     log_draw('c', cam, w, h.steps[p.a].first, h.steps[p.b].first, h.steps.back().first, f, out.eye[0], out.eye[1], out.eye[2]);
     return true;
 }

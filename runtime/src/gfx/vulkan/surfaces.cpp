@@ -1,4 +1,5 @@
 #include "vulkan_error.h"
+#include "fork/bloom.h" // FORK
 #include "gamepad_backdrop.h"
 #include "background_shaders.h"
 #include "pass.h"
@@ -242,9 +243,9 @@ void stereo_target_halves(const Surface* s, bool& halfWidth, bool& halfHeight) {
 // shadow-mask softening samples (restored in v0.2.9); since then both sizes give practically the
 // same soft edges, the larger maps only a hair crisper.
 static float target_scale(const Surface* s) {
-    // the bloom chain: at the console's size its blur and the final bilinear upscale blend the glow
-    // smoothly; at the internal resolution the lumps of the blur's sparse taps showed as blocks (#307)
-    if (s->sizeClaim.size == gfx::TargetSize::Console) return 1.0f;
+    // FORK: Console is claimed exclusively by bloom. Keep the same helper
+    // renewal, idle expiry, aspect and dynamic-resolution exclusions (#307).
+    if (s->sizeClaim.size == gfx::TargetSize::Console) return fork_bloom::state.scale();
     uint32_t width,height;
     if(!s->fmt.compressed&&s->mips==1&&mods::cemu::texture_extent(s->width,s->height,s->format,s->slices,s->tileMode,width,height))return 1.0f;
     if (s->fmt.compressed || s->mips > 1) return 1.0f;

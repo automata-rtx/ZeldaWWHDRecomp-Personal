@@ -5,9 +5,11 @@
 #include <vector>
 #include <memory>
 #include "../shader_identity.h"
+#include "fork/bloom.h" // FORK
 #include "shader_source.h"
 #include "Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompiler.h"
 namespace stereo { struct EyeRows; }
+namespace character_light { struct Params; } // FORK
 
 struct LatteFetchShader;
 namespace gfxvk::vk {
@@ -31,6 +33,10 @@ std::vector<uint32_t> shader_binary_words_exact(const std::shared_ptr<ShaderBina
 struct Shader {
     uint64_t key = 0;
     gfx::ProgramKind kind = gfx::ProgramKind::Other;
+    fork_bloom::Stage bloomStage = fork_bloom::Unknown; // FORK: verified live quality branch
+    int aoStrengthOffset = -1; // FORK: byte offset in the rewritten AO shader's support block
+    int characterOffset = -1; // FORK: live toon lighting parameters
+    bool characterProgram = false, customCharacter = false; // FORK: original and edited program identities
     uint64_t pipelineId = 0;  // portable canonical GLSL+metadata identity, stable before SPIR-V
     bool vertex = false;
     uint32_t gatherUnits = 0;  // pixel: the units it gathers from (area_sample::gathered_units)
@@ -131,6 +137,8 @@ bool shader_cache_dirty();
 bool save_shader_cache();
 std::vector<uint32_t> compile_compute(const std::string& source, std::string* error = nullptr);
 std::vector<uint32_t> compile_glsl(const std::string& source, bool vertex, std::string* error = nullptr);
+// FORK: one view read for both regular and cached J3D draws.
+character_light::Params character_params(uint32_t address, uint32_t bytes);
 // Caller-owned CPU scratch; all active bytes are freshly zeroed and packed.
 // eyeRows: receives the rows the eye offset shifted (stereo_projection.h)
 void pack_uniforms_into(const uint32_t* regs, const Shader& shader,

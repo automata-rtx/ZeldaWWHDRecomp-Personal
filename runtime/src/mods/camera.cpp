@@ -547,6 +547,11 @@ void aim_stick_filter(input::PadState& s) {
 // the camera turned by the player lately: the right stick's manual camera ran, or the mouse / a swipe (and the
 // swing, which counts as the player's: Link keeps his way while it turns) drove it
 bool camera_turned_by_player() { return recent(g_manual_step, 2) || (g_synth && g_synth_step + 1 >= step()); }
+// FORK: the renderer must distinguish the manual style from actual input.
+// Keep camera_turned_by_player's broader definition for steering.
+bool manual_camera_without_gesture() {
+    return recent(g_manual_step, 2) && !(g_synth && recent(g_synth_step, 1)) && !recent(g_zoom_step, 1);
+}
 
 }  // namespace mods
 

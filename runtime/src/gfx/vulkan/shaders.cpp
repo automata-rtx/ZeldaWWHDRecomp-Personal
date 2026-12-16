@@ -28,6 +28,9 @@
 #include "gfx/sampler_lod_bias.h"
 #include "gfx/sharp_text.h"
 #include "gfx/renderer.h"
+#include "fork/ao.h" // FORK: live AO strength
+#include "fork/character_shader.h" // FORK
+#include "fork/bloom_shader.h" // FORK
 #include "gfx/shader_linkage.h"
 #include "render_objects.h"
 #include "exact_state_memo.h"
@@ -691,6 +694,10 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
     const uint64_t decompilerBase=mods::cemu::has_shaders()?packBase:base;
     const auto fixes = vertex ? ::gfx::area_sample::Program{} : ::gfx::area_sample::pixel_program(program, size);
     options.areaSampledTextures = fixes.units;
+    // FORK: reserve a texture-scale uniform in both AGL blur programs too.
+    // The extract already has one for each input. Leave general taps alone.
+    const bool bloom = !vertex && shader.kind == gfx::ProgramKind::BloomChain;
+    if (bloom) options.areaSampledTextures |= 1u;
     // MoltenVK can't apply the sampler's mipLodBias: the shader adds it (gfx/sampler_lod_bias.h)
     options.emulateSamplerLodBias = !R.samplerMipLodBias;
     // the glyph samples of the text shaders (gfx/sharp_text.h)
@@ -723,7 +730,7 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
     shader.descriptorRanks = make_descriptor_rank_plan(shader.mapping, *shader.dec);
     shader.uniforms = output.uniformOffsetsVK;
     shader.glsl = shader.dec->strBuf_shaderSource->c_str();
-    if (options.areaSampledTextures && ::gfx::area_sample::rewrite(shader.glsl, fixes, false, shader.shadowTwin, shader.fracGrid) <= 0)
+    if (fixes.units && options.areaSampledTextures && ::gfx::area_sample::rewrite(shader.glsl, fixes, false, shader.shadowTwin, shader.fracGrid) <= 0)
         fprintf(stderr, "[vulkan] pixel shader %08X: upscaling fix not applied\n", address);
     if (options.sharpTextTextures && ::gfx::sharp_text::rewrite(shader.glsl, options.sharpTextTextures, false) <= 0)
         fprintf(stderr, "[vulkan] pixel shader %08X: sharper text not applied\n", address);
@@ -797,6 +804,13 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
         if (main != std::string::npos)
             shader.glsl.insert(main, "invariant gl_Position;\n");
     }
+    // FORK: rewrite the game's AO export before source hashing and pack replacement.
+    if (shader.kind == gfx::ProgramKind::OcclusionPixel) {
+        shader.aoStrengthOffset = ao::rewrite(shader.glsl, shader.uniforms, shader.dec->list_remappedUniformEntries_register);
+        if (shader.aoStrengthOffset < 0)
+            fprintf(stderr, "[vulkan] pixel shader %08X: AO strength unavailable for this layout\n", address);
+    }
+    bool customLighting = false; // FORK: a graphics pack owns its own lighting
     if(packReplacement && mods::cemu::has_shaders()) {
         auto packAux=cemu_pack_hash::auxiliary(*shader.dec,regs,vertex);
         auto custom=mods::cemu::shader_source(packBase,packAux,vertex);
@@ -824,6 +838,8 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
             bool accepted=!replacement.empty()&&!original.empty()&&
                 mods::cemu::compatible_shader_interface(original,replacement,error);
             if(accepted && key_verify_rate()) shader.translatedGlsl=shader.glsl;
+            if (accepted) shader.aoStrengthOffset = -1; // FORK: a replacement owns all its uniform lanes
+            customLighting = accepted; // FORK
             if(accepted) { shader.glsl=std::move(custom); shader.gatherUnits=0; shader.edgeBlur=false; shader.fullShadow=0; }  // its own uniforms
             if(error.empty()&&!accepted)error=originalError.empty()?"Shader compilation failed":originalError;
             mods::cemu::report_shader(packBase,packAux,vertex,accepted,error);
@@ -831,6 +847,20 @@ bool decompile(Shader& shader, const uint32_t* regs, bool vertex, LatteFetchShad
                 (unsigned long long)packBase,(unsigned long long)packAux,vertex?"vs":"ps",
                 accepted?"applied":"rejected: ",accepted?"":error.c_str());
         }
+    }
+    // FORK: only the known AGL layout gets the live branch. Leave a
+    // graphics-pack replacement and its uniform layout under the pack's control.
+    if (bloom) {
+        if (!customLighting && shader.mapping.uniformVarsBufferBindingPoint >= 0 && shader.uniforms.offset_texScale[0] >= 0)
+            shader.bloomStage = fork_bloom::rewrite(shader.glsl, size == 656);
+        if (shader.bloomStage == fork_bloom::Unknown)
+            fprintf(stderr, "[bloom] original only for pixel shader %08X (replacement or unexpected layout)\n", address);
+    }
+    // FORK: off keeps the game's exact translation, including its uniform layout.
+    if (shader.customCharacter && !customLighting) {
+        shader.characterOffset = character_light::rewrite(shader.glsl, shader.uniforms);
+        if (shader.characterOffset < 0)
+            fprintf(stderr, "[vulkan] character lighting skipped for unexpected layout %08X\n", address);
     }
     if (vertex && depth_clamp_variant_wanted(regs)) {
         static int applied = 0, missed = 0;
@@ -954,6 +984,8 @@ void verify_key(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, uint
     if (rate > 1 && ((legacy * 0x9E3779B97F4A7C15ull) >> 40) % rate) return;
     auto started = std::chrono::steady_clock::now();
     Shader reference;
+    reference.kind = shader.kind; // FORK: verify the same AO rewrite
+    reference.customCharacter = shader.customCharacter; // FORK
     reference.vertex = vertex;
     reference.shadowTwin = shader.shadowTwin;
     reference.fracGrid = fracGrid;
@@ -1168,7 +1200,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     if (cacheLast && last.shader && last.regs == regs && last.frame == frame &&
         last.generation == stateGeneration && last.fsKey == fsKey &&
         last.fetch == fetch && last.primitive == primitive && last.clip == clip && last.shadowTwin == shadowTwin &&
-        last.fracGrid == wantFrac && last.fullShadow == fullShadow) {
+        last.fracGrid == wantFrac && last.fullShadow == fullShadow &&
+        character_light::compatible(last.shader)) { // FORK
         ++stats.lastHits;
         return last.shader;
     }
@@ -1189,7 +1222,11 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     const size_t count = gather_linkage(regs, vertex, fetch, words.data(), clip);
     // a shadow twin's translation is keyed apart from the game's (its own linkage, variants and pipelines);
     // one the twin flag does not change aliases the game's shader below (same output)
-    const uint64_t seed = base ^ (vertex ? (fsKey * 31) ^ R.vertexFormats.shader_salt() : 0) ^
+    // FORK: only matched toon programs get a second variant. Sliders stay uniforms.
+    const bool toon = !vertex && character_light::matches(ppc_ptr(address), size);
+    const bool customToon = toon && character_light::custom(character_light::frame.load());
+    const uint64_t seed = base ^ (customToon ? 0xCA41CE11A7100001ull : 0ull) ^
+                          (vertex ? (fsKey * 31) ^ R.vertexFormats.shader_salt() : 0) ^
                           R.vertexDiagnostics.shader_salt() ^ (shadowTwin ? 0x5AD0771300000000ull : 0) ^
                           (fracGrid ? 0xF4AC61D000000000ull : 0) ^
                           (fullShadow ? uint64_t(fullShadow) * 0xF0115AD0C3A5C85Bull : 0);
@@ -1231,6 +1268,8 @@ Shader* translate(const uint32_t* regs, bool vertex, LatteFetchShader* fetch, ui
     auto owned = std::make_unique<Shader>();
     Shader* shader = owned.get();
     shader->vertex = vertex;
+    shader->characterProgram = toon; // FORK
+    shader->customCharacter = customToon;
     shader->shadowTwin = shadowTwin;
     shader->fracGrid = fracGrid;
     shader->fullShadow = fullShadow;
@@ -1489,6 +1528,18 @@ ShaderMemoryStats shader_memory_stats() {
     return result;
 }
 
+// FORK: the current draw's vertex view, including display-list snapshots.
+character_light::Params character_params(uint32_t address, uint32_t bytes) {
+    const auto s = character_light::frame.load();
+    const void* view = nullptr;
+    if (s[character_light::Enabled] && s[character_light::Ambient] < 100 &&
+        address && bytes >= 496 && bytes <= 0x10000) {
+        view = gx2::submitted_uniform_block(address, bytes);
+        if (!view) view = ppc_ptr(address);
+    }
+    return character_light::params(s, view);
+}
+
 void pack_uniforms_into(const uint32_t* regs, const Shader& shader,
                         std::vector<uint8_t>& data, float scaleX, float scaleY,
                         float eyeOffset, float convergence, stereo::EyeRows* eyeRows) {
@@ -1509,6 +1560,12 @@ void pack_uniforms_into(const uint32_t* regs, const Shader& shader,
     auto bitsf = [](uint32_t value) { float result; memcpy(&result, &value, 4); return result; };
     uint32_t aluBase = mmSQ_ALU_CONSTANT0_0 + (shader.vertex ? 0x400 : 0);
     uint32_t blockBase = shader.vertex ? mmSQ_VTX_UNIFORM_BLOCK_START : mmSQ_PS_UNIFORM_BLOCK_START;
+    // FORK: use the same view block as the vertex shader that produced semantic 5.
+    if (shader.characterOffset >= 0) {
+        const auto* slot = regs + mmSQ_VTX_UNIFORM_BLOCK_START + 2 * 7;
+        const auto p = character_params(slot[0], slot[1] + 1);
+        copy(shader.characterOffset, &p, sizeof p);
+    }
     auto projectionRow = [&](int offset, const void* bytes, size_t available) {
         if (!shader.vertex || eyeOffset == 0 || available < 64) return;
         float p[16]; memcpy(p,bytes,64);

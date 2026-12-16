@@ -203,6 +203,7 @@ static const ShortcutInfo kShortcuts[kShortcutCount] = {
     {"Aniso", "Anisotropic filtering", "Graphics", {kVK_ANSI_N}, {}},
     {"Interpolation", "Frame interpolation", "Graphics", {kVK_ANSI_6}, {}},
     {"FXAA", "FXAA", "Graphics", {kVK_ANSI_8}, {}},
+    {"CharacterLight", "Toggle character lighting", "Graphics", {kVK_F8}, {}}, // FORK
     {"PiP", "GamePad picture-in-picture", "Display and audio", {}, {}},
     {"Performance", "Performance overlay", "Display and audio", {}, {}},
     {"Mute", "Mute", "Display and audio", {}, {}},

@@ -885,6 +885,13 @@ const char* try_replay(State& s, const In& in, bool checkOnly, bool beginPass = 
   for (uint32_t i = 0; i < in.blockCount; ++i)
     if (in.blocks[i].reg != s.blockReg[i]) return "binds";
   if (const char* why = ambient_holds(s, in.regs)) return why;
+  // FORK: cached materials bypass bind_stage. Resolve the view through the
+  // description because the register file can still contain the previous draw.
+  if (!character_light::refresh_described(s, [&](const Stage& vs) {
+        uint32_t address = 0, bytes = 0;
+        block_of(vs, in, 2, address, bytes);
+        return vk::character_params(address, bytes);
+      })) return "binds";
   ph.mark(d1::pChecks);
   // textures (the continued path's per-draw work, skipped where it would do nothing)
   const uint64_t epoch = g_surface_epoch, pass = R.renderPassCount;

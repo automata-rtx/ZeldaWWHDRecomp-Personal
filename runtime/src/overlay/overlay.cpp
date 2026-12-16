@@ -4,6 +4,8 @@
 #include "gfx/display_modes.h"
 #include "gfx/gamepad_backdrop_options.h"
 #include "gfx/auto_pip_options.h"
+#include "fork/character_light.h" // FORK
+#include "fork/bloom.h" // FORK
 #include "platform/touch_options.h"
 #include <mutex>
 // In-game settings overlay: the Dear ImGui user interface (see overlay.h). The renderers draw the
@@ -113,6 +115,7 @@ namespace gfxvk { bool buffer_cache_enabled(); unsigned submission_pool_slots();
 #include "../interp.h"
 #if WWHD_DECOMP
 #include "../t60/t60.h"  // (Frame rate: true logic)
+#include "fork/motion.h" // FORK
 #endif
 #include "../interp_pacing.h"
 #include "../runtime.h"
@@ -1044,6 +1047,19 @@ void tab_graphics() {
          "refresh (as 90 fps above; elsewhere it runs as 60 fps true logic). 120 needs a 120 Hz display and a\n"
          "fast computer (experimental).");
     if (t60::n_from_env()) note("Set by WWHD_T60_STEPS for this start (not saved).");
+    if (tn > 1 && fork::motion::pose_on()) { // FORK
+        bool smooth = fork::motion::smoothStride.load();
+        if (ImGui::Checkbox("Smooth Link's running pose", &smooth))
+            post_changed([smooth] { fork::motion::smoothStride.store(smooth); });
+        help("Keep Link's body and feet in sync as he runs or strafes. Turn off to compare. "
+             "Movement speed, controls and camera stay the same.");
+    }
+    if (tn > 1 && fork::motion::stable_camera()) { // FORK
+        bool smooth = fork::motion::smoothFreeCamera.load();
+        if (ImGui::Checkbox("Smooth free camera at rest", &smooth))
+            post_changed([smooth] { fork::motion::smoothFreeCamera.store(smooth); });
+        help("After turning the camera, keep its movement in sync with Link while the right stick is centered.");
+    }
 #endif
     // the display's refresh rate, and what the chosen rate draws on it (interp::output_fps)
     if (const int hz = interp::display_hz(); hz > 0) {
@@ -1349,6 +1365,47 @@ void tab_graphics() {
         ImGui::EndDisabled();
     }
 #endif
+    // FORK: live controls for the standard textured toon shader.
+    if (render::vulkan()) {
+        namespace light = character_light;
+        heading("Character lighting");
+        auto settings = light::current.load();
+        bool enabled = settings[light::Enabled] != 0;
+        bool changed = ImGui::Checkbox(light::options[light::Enabled].label, &enabled);
+        settings[light::Enabled] = enabled;
+        help("Use Toggle character lighting in Shortcuts (default F8) to compare while playing. "
+             "Affects Link and other characters that share his toon shader.");
+        if (ImGui::Button("Cel preset")) { settings = light::cel; changed = true; }
+        flow::next(flow::button("Original values"));
+        if (ImGui::Button("Original values")) { settings = light::stock; changed = true; }
+        static constexpr const char* tips[] = {
+            "Turn smooth torchlight into bands of color. At 0% the light falls off smoothly.",
+            "Lower this to flatten shading in indirect light. At 100% the original gradient is preserved.",
+            "Adjust the brightness of nearby lights on characters. 100% keeps the original intensity.",
+            "Lower this to soften the bright sheen around the edges of characters.",
+            "Sharpen the boundary between sun and shade. 0% keeps the original transition."
+        };
+        ImGui::BeginDisabled(!settings[light::Enabled]);
+        if (ImGui::Button("Highlight affected materials for 2 seconds"))
+            light::previewUntil.store(light::now_ms() + 2000);
+        help("Affected surfaces flash pink. This checks which parts of the scene use the custom shader.");
+        for (int i = light::LocalCel; i < light::Count; ++i) {
+            int value = settings[i];
+            ImGui::SetNextItemWidth(260);
+            if (ImGui::SliderInt(light::options[i].label, &value, 0, light::options[i].maximum,
+                                 "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+                settings[i] = uint8_t(value);
+                changed = true;
+            }
+            help(tips[i - light::LocalCel]);
+        }
+        ImGui::EndDisabled();
+        if (changed) {
+            light::previewUntil.store(0);
+            light::current.store(settings);
+            hostui::post([] { hostui::graphics_changed(); });
+        }
+    }
     heading("Effects");
     bool v;
     float bloom = render::bloom_strength() * 100.0f;
@@ -1360,6 +1417,19 @@ void tab_graphics() {
     flow::next(flow::button("Default##bloom"));
     if (ImGui::Button("Default##bloom")) post_changed([] { render::set_bloom_strength(1.0f); });
     help("Glow around bright areas. 100% matches the original game; 0% turns bloom off. Applies immediately.");
+    if (render::vulkan()) { // FORK
+        bool high = fork_bloom::state.requested.load();
+        if (ImGui::Checkbox("3x bloom resolution", &high))
+            post_changed([high] { fork_bloom::state.requested.store(high); });
+        help("Smooth the glow through small openings and around thin edges. Uses more GPU time. "
+             "Turn off for original bloom. The strength setting is preserved.");
+        if (high && !fork_bloom::state.active.load()) {
+            if (fork_bloom::state.seen.load() & fork_bloom::kUnsupported)
+                note("Using original bloom because a shader is incompatible.");
+            else
+                note("Waiting for the game to draw all bloom passes.");
+        }
+    }
     float haze = render::horizon_haze() * 100.0f;
     ImGui::SetNextItemWidth(260);
     if (ImGui::SliderFloat("Horizon haze", &haze, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
@@ -1380,6 +1450,19 @@ void tab_graphics() {
     help("Soft shadows of the drifting sky clouds on the sea, islands and characters. Weaker at dusk, off at night. "
          "Off matches the original game.");
     const bool ao_ok = render::feature_available(render::kFeatureAO);
+    // FORK: intensity is separate from the centre/noise corrections below.
+    if (render::vulkan() && ao_ok) {
+        float strength = render::ao_strength() * 100.0f;
+        ImGui::SetNextItemWidth(260);
+        if (ImGui::SliderFloat("Ambient occlusion strength", &strength, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+            post_changed([strength] { render::set_ao_strength(strength / 100.0f); });
+        flow::next(flow::button("Off##forkAO"));
+        if (ImGui::Button("Off##forkAO")) post_changed([] { render::set_ao_strength(0.0f); });
+        flow::next(flow::button("Default##forkAO"));
+        if (ImGui::Button("Default##forkAO")) post_changed([] { render::set_ao_strength(1.0f); });
+        help("Controls how much surfaces darken near corners and objects. 100% keeps the original shading. "
+             "0% removes ambient occlusion and keeps cast shadows.");
+    }
     static const char* const ao[] = {"AO: original", "AO: centre fix", "AO: centre + noise fix"};
     for (int i = 0; i < 3; i++) {
         if (i) flow::next(flow::check(ao[i]));
@@ -4246,6 +4329,7 @@ void activate_shortcut(int action, KeyOrigin origin) {
         case kAOHires: if (render::feature_available(render::kFeatureAOHires)) render::set_ao_hires(!render::ao_hires()); break;
         case kAniso: if (render::feature_available(render::kFeatureAniso)) render::set_aniso(!render::aniso()); break;
         case kInterpolation: interp::toggle_fps(60); break;
+        case kCharacterLight: if (render::vulkan()) character_light::toggle(); break; // FORK
         case kFXAA:  // (Anti-aliasing: Off -> FXAA -> SMAA -> Off, #1033)
             if (render::feature_available(render::kFeatureFXAA)) render::set_aa_mode(render::next_aa_mode());
             break;

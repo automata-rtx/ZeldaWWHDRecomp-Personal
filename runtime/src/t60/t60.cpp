@@ -22,6 +22,7 @@
 // step ends, full = it is the tick30 step); WWHD_T60_TRACE=path (one line per pass: pass, 30 Hz step, tick30, sub, N,
 // the fallback flag).
 #include "t60/t60.h"
+#include "fork/short_frames.h"  // FORK: short frames at a smaller N (docs/fork/hfr-play-issues.md)
 
 #include <algorithm>
 #include <atomic>
@@ -281,7 +282,10 @@ void log_why(Why w, int passes) {
 int selected_n() { return g_at_step && g_frames < g_at_step ? 1 : g_selected; }
 // N for a frame of `passes` passes: the chosen N; 90 fps (N 3) drawn at 60 (a display that can't show 90 evenly:
 // interp pacing::cap_fps, the 90 fps display rule) runs at N 2, as 60 fps true logic
-int fit_n(int want, int passes) { return want == 3 && passes % 3 != 0 && passes >= 2 && passes % 2 == 0 ? 2 : want; }
+int fit_n(int want, int passes) {
+    want = want == 3 && passes % 3 != 0 && passes >= 2 && passes % 2 == 0 ? 2 : want;
+    return fork::short_frames::fit(want, passes);  // FORK: a short frame at a smaller N, not at 1 (fork/short_frames.h)
+}
 void set_n(int n) {
     if (!valid_n(n)) return;
     g_selected = n;

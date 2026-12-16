@@ -33,6 +33,7 @@ namespace gx2 { void checkpoint_vulkan_caches(); void checkpoint_present_observe
 #include "../mouse_bindings.h"
 #include "../mods/mods.h"
 #include "../motion/deck_gyro.h"
+#include "../fork/gyro.h"  // FORK: per-stream diagnostics and watchdog
 #include "../motion/motion.h"
 #include "../rumble.h"
 #include "../runtime.h"
@@ -498,17 +499,30 @@ bool has_rumble(){return true;}
 // ...) send both through SDL; the sensors run only while the gyro source is "controller" (they cost
 // battery and bandwidth). A gyro sample goes to motion.h with the latest accelerometer sample.
 static bool g_sensors_on=false;
-static std::map<SDL_JoystickID,std::array<float,3>> g_accel;
-// gyro watchdog: when a controller's sensors fall silent while the game window has the focus (SDL only sends
-// controller events to a focused window), they are switched off and on again, which also makes SDL send a
-// controller its sensor setup again (Bluetooth reconnects, another program reconfiguring it)
-static std::map<SDL_JoystickID,uint64_t> g_sensor_seen,g_sensor_kick;  // SDL_GetTicks() of the last sample / re-enable
+// FORK: a working stream must never keep its silent partner alive.
+static std::map<SDL_JoystickID,motion::SensorPair> g_sensors;
+// FORK: capture can start and end within a single event pump. Break the gameplay
+// interval on the first captured sample as well as on polls without events.
+static bool sample_sensor(uint64_t id,motion::SensorPair& pair,bool gyro,const float* data){
+ const bool blocked=overlay::blocks_input();
+ const bool entering=blocked&&pair.have_accel;
+ const bool feed=pair.sample(motion::sensor_ms(),gyro,data,blocked);
+ if(entering)motion::report_sensors(id,&pair);
+ return feed;
+}
 static bool has_motion(SDL_Gamepad* pad){return SDL_GamepadHasSensor(pad,SDL_SENSOR_GYRO)&&SDL_GamepadHasSensor(pad,SDL_SENSOR_ACCEL);}
 static void set_sensors_locked(SDL_Gamepad* pad,bool on){
  if(!has_motion(pad))return;
- const bool g=SDL_SetGamepadSensorEnabled(pad,SDL_SENSOR_GYRO,on),a=SDL_SetGamepadSensorEnabled(pad,SDL_SENSOR_ACCEL,on);
- if(on&&!(g&&a))LOG("[gyro] %s: turning its motion sensors on failed: %s",SDL_GetGamepadName(pad),SDL_GetError());
- if(on)g_sensor_seen[SDL_GetGamepadID(pad)]=SDL_GetTicks();
+ // FORK: verify each state and log its SDL error before the next call.
+ auto set=[&](SDL_SensorType type,const char* name){
+  const bool ok=SDL_SetGamepadSensorEnabled(pad,type,on);
+  if(ok&&SDL_GamepadSensorEnabled(pad,type)==on)return true;
+  LOG("[gyro] %s: %s %s failed (%s)",SDL_GetGamepadName(pad),on?"enabling":"disabling",name,
+      ok?"SDL reported the wrong state":SDL_GetError());
+  return false;
+ };
+ const bool g=set(SDL_SENSOR_GYRO,"gyro"),a=set(SDL_SENSOR_ACCEL,"accelerometer");
+ if(on)g_sensors[SDL_GetGamepadID(pad)].start(motion::sensor_ms(),g,a);
 }
 // the controllers and the sensor-only devices (g_pads_mu held)
 static std::vector<std::pair<SDL_JoystickID,SDL_Gamepad*>> motion_pads_locked(){
@@ -516,6 +530,7 @@ static std::vector<std::pair<SDL_JoystickID,SDL_Gamepad*>> motion_pads_locked(){
  v.insert(v.end(),g_sensor_only.begin(),g_sensor_only.end());
  return v;
 }
+static bool sensor_only_feeds(SDL_JoystickID which);
 static void update_sensors(){
  const bool want=motion::wants_controller_sensors();
  std::lock_guard lk(g_pads_mu);
@@ -526,25 +541,33 @@ static void update_sensors(){
  const bool focus=controllers_live();  // (the background option: SDL keeps sending samples there)
  if(focus!=focused){
   focused=focus;
-  if(focus)for(auto& [id,t]:g_sensor_seen)t=SDL_GetTicks();  // events were paused: a fresh start for the watchdog
+  // FORK: grant a fresh watchdog interval without inventing samples.
+  if(focus)for(auto& [id,p]:g_sensors)p.start(motion::sensor_ms(),p.gyro.enabled,p.accel.enabled);
   if(g_sensors_on)LOG("[gyro] %s",focus?"controller events reach the game again":"the game window lost the focus (or Steam's menu is open): controller motion pauses until it is back");
  }
- if(want==g_sensors_on){
-  if(!want||!focus||getenv("WWHD_NO_HOST_INPUT"))return;
-  const uint64_t now=SDL_GetTicks();
-  for(auto [id,pad]:pads){
-   if(!SDL_GamepadConnected(pad)||!has_motion(pad))continue;
-   uint64_t& seen=g_sensor_seen[id];uint64_t& kick=g_sensor_kick[id];
-   if(now-seen<2000||now-kick<5000)continue;
-   if(seen>=kick)LOG("[gyro] %s: no motion samples for %.1f s, turning its sensors off and on again (every 5 s until they come)",SDL_GetGamepadName(pad),(now-seen)/1000.0);
-   kick=now;
-   const uint64_t before=seen;set_sensors_locked(pad,false);set_sensors_locked(pad,true);seen=before;
-  }
-  return;
+ // FORK: keep observing both streams during capture, without sending turns to the game.
+ if(want!=g_sensors_on){
+  g_sensors_on=want;g_sensors.clear();
+  for(auto [id,pad]:pads)set_sensors_locked(pad,want);
+  if(want)LOG("[gyro] requested motion sensors on %d controller(s)",n);
  }
- g_sensors_on=want;g_accel.clear();
- for(auto [id,pad]:pads)set_sensors_locked(pad,want);
- if(want)LOG("[gyro] controller motion sensors on (%d controller(s) with a gyro)",n);
+ if(!want)return;
+ const bool host=!getenv("WWHD_NO_HOST_INPUT");
+ for(auto [id,pad]:pads){
+  if(!SDL_GamepadConnected(pad)||!has_motion(pad))continue;
+  auto it=g_sensors.find(id);
+  if(it==g_sensors.end()){set_sensors_locked(pad,true);continue;}
+  auto& p=it->second;
+  const uint64_t now=motion::sensor_ms();
+  if(host&&focus&&p.retry(now)){
+   LOG("[gyro] %s: no %s samples, turning sensors off and on again",SDL_GetGamepadName(pad),
+       p.gyro.live(now)?"accelerometer":p.accel.live(now)?"gyro":"gyro or accelerometer");
+   set_sensors_locked(pad,false);set_sensors_locked(pad,true);
+  }
+  const bool eligible=host&&controller_values_live()&&sensor_only_feeds(id);
+  if(!eligible||overlay::blocks_input())p.have_accel=false;
+  motion::report_sensors(id,eligible?&p:nullptr);
+ }
 }
 // a sensor-only Deck controller's gyro: only while the controller in use has none of its own (two gyros
 // would fight over the aim); one line says which device delivers the gyro whenever that changes
@@ -563,11 +586,12 @@ static bool sensor_only_feeds(SDL_JoystickID which){
  return feeds;
 }
 static void sensor_event(const SDL_GamepadSensorEvent& e){
- if(e.sensor==SDL_SENSOR_ACCEL){g_accel[e.which]={e.data[0],e.data[1],e.data[2]};return;}
- if(e.sensor!=SDL_SENSOR_GYRO)return;
- if(!sensor_only_feeds(e.which))return;
- auto a=g_accel.find(e.which);if(a==g_accel.end())return;
- motion::controller_sample((uint64_t)e.which,e.sensor_timestamp,e.data,a->second.data());
+ // FORK: ignore late events after disable or disconnect, and unrelated sensor types.
+ auto it=g_sensors.find(e.which);
+ if(it==g_sensors.end()||(e.sensor!=SDL_SENSOR_ACCEL&&e.sensor!=SDL_SENSOR_GYRO))return;
+ auto& p=it->second;
+ if(!sample_sensor(e.which,p,e.sensor==SDL_SENSOR_GYRO,e.data))return;
+ if(sensor_only_feeds(e.which))motion::controller_sample(e.which,e.sensor_timestamp,e.data,p.accel.value.data());
 }
 #ifdef __ANDROID__
 // The device sensors are independent of gamepads. SDL reports natural-screen axes;
@@ -867,8 +891,8 @@ static void close_controller(SDL_JoystickID id){
   if(auto s=g_sensor_only.find(id);s!=g_sensor_only.end()){SDL_CloseGamepad(s->second);g_sensor_only.erase(s);LOG("[gyro] Steam Deck: built-in controller (sensors only) closed: id %u",(unsigned)id);}
   auto i=g_controllers.find(id);if(i!=g_controllers.end()){SDL_CloseGamepad(i->second);g_controllers.erase(i);LOG("[input] controller disconnected: id %u",(unsigned)id);}
   std::erase(g_order,id);
-  g_rumble_controllers.erase(id);g_rumble_sent.erase(id);g_accel.erase(id);g_start_gates.erase(id);g_ident.erase(id);g_offer_pending.erase(id);
-  g_sensor_seen.erase(id);g_sensor_kick.erase(id);}
+  g_rumble_controllers.erase(id);g_rumble_sent.erase(id);g_start_gates.erase(id);g_ident.erase(id);g_offer_pending.erase(id);
+  g_sensors.erase(id);} // FORK: discard both streams and watchdog state
  motion::controller_gone(id);
  note_dominant_labels();  // the dominant pad may have changed
 }
@@ -1137,7 +1161,8 @@ void handle_event(const SDL_Event& event){
   const char* n=SDL_GetJoystickNameForID(event.jdevice.which);
   LOG("[input] joystick without a gamepad mapping, not used: %s (vendor %04X, product %04X)",n?n:"?",
       SDL_GetJoystickVendorForID(event.jdevice.which),SDL_GetJoystickProductForID(event.jdevice.which));}
- if(event.type==SDL_EVENT_GAMEPAD_SENSOR_UPDATE){g_sensor_seen[event.gsensor.which]=SDL_GetTicks();if(!getenv("WWHD_NO_HOST_INPUT")&&!overlay::blocks_input()&&controller_values_live())sensor_event(event.gsensor);return;}
+ // FORK: sensor_event gates gameplay separately from diagnostics.
+ if(event.type==SDL_EVENT_GAMEPAD_SENSOR_UPDATE){if(!getenv("WWHD_NO_HOST_INPUT")&&controller_values_live())sensor_event(event.gsensor);return;}
  static const bool trace=getenv("WWHD_OVERLAY_TRACE")&&std::string(getenv("WWHD_OVERLAY_TRACE"))=="1";
  if(trace&&(event.type==SDL_EVENT_WINDOW_FOCUS_LOST||event.type==SDL_EVENT_WINDOW_FOCUS_GAINED))
   LOG("[overlay] focus %s window %s id %u timestamp %llu",event.type==SDL_EVENT_WINDOW_FOCUS_LOST?"lost":"gained",window_name(event.window.windowID),event.window.windowID,(unsigned long long)event.window.timestamp);

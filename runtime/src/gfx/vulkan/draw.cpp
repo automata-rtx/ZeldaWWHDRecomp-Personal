@@ -1,4 +1,6 @@
 #include "gamepad_backdrop.h"
+#include "fork/character_shader.h" // FORK
+#include "fork/bloom.h" // FORK
 #include "gamepad_backdrop_blend.h"
 #include "gamepad_backdrop_replay.h"
 #include "gx2/gx2_regs.h"
@@ -3837,6 +3839,8 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
                           const ContinuedStage* reuse = nullptr, ContinuedStage* record = nullptr,
                           StageReplay* replayOut = nullptr) {
   const uint64_t stageEntered = rprof::sub_begin();
+  if (sh->kind == gfx::ProgramKind::BloomChain) // FORK: actual draws, excluding shader prebuild
+    fork_bloom::state.observe(sh->bloomStage);
   StageResources out;
   auto &m = sh->mapping;
   // stereo eye 0: what eye 1 needs to bind this stage again (replay_stage)
@@ -4024,6 +4028,15 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
   }
   else
     supportUniforms.clear();
+  // FORK: only the rewritten occlusion PS reads this lane. Patch the private
+  // copy before snapshot lookup so a live change needs no pipeline variant.
+  if (sh->aoStrengthOffset >= 0 && size_t(sh->aoStrengthOffset) + sizeof(float) <= supportUniforms.size()) {
+    const float strength = render::ao_strength();
+    memcpy(supportUniforms.data() + sh->aoStrengthOffset, &strength, sizeof strength);
+#ifdef WWHD_NATIVE_DRAW
+    if (g_packetCapture) g_packetCapture->refuse("live AO strength");
+#endif
+  }
   // Bloom extract cThresholdParam.z: scale once, before blur/downsampling.
   if (!sh->vertex && (r[mmSQ_PGM_START_PS] << 8) == 0x44F91200 &&
       sh->uniforms.offset_remapped >= 0 && size_t(sh->uniforms.offset_remapped) < supportUniforms.size())
@@ -4117,7 +4130,19 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
 #endif
     int scaleOffset = sh->uniforms.offset_texScale[unit];
     if (scaleOffset >= 0 && size_t(scaleOffset) + 8 <= supportUniforms.size()) {
-      const float sign = sun_chain_draw(sh, unit) ? -1.0f : 1.0f;
+      // FORK: the sign is private to this upload. Never send the dense
+      // branch to an original-sized target or an unrelated pass.
+      const bool dense = sh->bloomStage != fork_bloom::Unknown && colors[0] &&
+          fork_bloom::state.dense(sh->bloomStage, unit, colors[0]->sizeClaim.size == gfx::TargetSize::Console, colors[0]->scale);
+      if (dense) {
+        static std::atomic<unsigned> logged{0};
+        const unsigned bit = sh->bloomStage;
+        if (!(logged.load() & bit) && !(logged.fetch_or(bit) & bit))
+          LOG("[bloom] 3x %s input %ux%u target %ux%u", bit == fork_bloom::Extract ? "extract" :
+              bit == fork_bloom::Horizontal ? "horizontal" : "vertical",
+              s->extent.width, s->extent.height, colors[0]->extent.width, colors[0]->extent.height);
+      }
+      const float sign = (dense || sun_chain_draw(sh, unit)) ? -1.0f : 1.0f;
       const float scale[] = {s->sx * sign, s->sy * sign};
       memcpy(supportUniforms.data() + scaleOffset, scale, sizeof scale);
     }
@@ -4208,6 +4233,16 @@ StageResources bind_stage(const uint32_t *r, vk::Shader *sh,
   rprof::mark(rprof::kTextures);
   if (m.uniformVarsBufferBindingPoint >= 0) {
     const uint64_t uploadStarted = rprof::sub_begin();
+    // FORK: report actual bindings on a switch, including a missed rewrite.
+    if (sh->characterProgram) {
+      static std::atomic<int> previous{-1};
+      const int mode = !sh->customCharacter ? 0 : sh->characterOffset < 0 ? 1 :
+          character_light::frame.load()[character_light::Preview] ? 3 : 2;
+      if (previous.load() != mode && previous.exchange(mode) != mode)
+        LOG("[character lighting] binding %s (%zu bytes)", mode == 0 ? "original" :
+            mode == 1 ? "unmodified replacement or unsupported layout" :
+            mode == 2 ? "custom" : "highlight", supportUniforms.size());
+    }
 #ifdef WWHD_NATIVE_DRAW
     if (g_packetCapture) {
       auto& kept = g_packetCapture->stage[sh->vertex ? 0 : 1].supBytes;
@@ -4554,7 +4589,7 @@ ContinuedReason continued_reason(const uint32_t* r, uint32_t prim) {
   if (c.surfaceEpoch != g_surface_epoch) return kSurfaces;
   if (c.prim != prim) return kPrimitive;
   if (c.aoMode != ao_mode() || c.aoHires != ao_hires_enabled() || c.aniso != aniso_enabled() ||
-      c.shadowEdges != frame_shadow_edges())
+      c.shadowEdges != frame_shadow_edges() || !character_light::compatible(c.ps)) // FORK
     return kSettings;
   if (c.fracGrid != fractional_grid_variant(r, false)) return kSurfaces;
   // the scissor is a continued (dynamic) word, but GetActiveColorBufferMask drops the colour buffers
@@ -4574,6 +4609,7 @@ bool partial_candidate(uint32_t prim) {
   const auto& c = continued_eyes()[stereoEye];
   return c.surfaceEpoch == g_surface_epoch && c.prim == prim && c.aoMode == ao_mode() &&
          c.aoHires == ao_hires_enabled() && c.aniso == aniso_enabled() && c.shadowEdges == frame_shadow_edges() &&
+         character_light::compatible(c.ps) && // FORK
          c.pipeline && !(partial_groups()[stereoEye] >> gx2::kSgOther & 1);
 }
 } // namespace
@@ -4907,7 +4943,7 @@ native_draw::J3dCount j3d_check(const J3dEntry& e, const uint32_t* r, uint32_t p
   if (e.prim != prim) return kJ3dPrimitive;
   const ContinuedDraw& c = e.state;
   if (c.aoMode != ao_mode() || c.aoHires != ao_hires_enabled() || c.aniso != aniso_enabled() ||
-      c.shadowEdges != frame_shadow_edges() ||
+       c.shadowEdges != frame_shadow_edges() || !character_light::compatible(c.ps) || // FORK
       e.salt[0] != R.vertexFormats.shader_salt() || e.salt[1] != R.vertexDiagnostics.shader_salt() ||
       e.salt[2] != uint64_t(R.clipEmulation) || e.salt[3] != uint64_t(mods::cemu::has_shaders()))
     return kJ3dSettings;

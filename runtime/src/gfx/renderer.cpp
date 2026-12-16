@@ -138,6 +138,12 @@ void set_horizon_haze(float v) {
     if (!std::isfinite(v)) v = 1.0f;
     g_haze.store(std::clamp(v, 0.0f, 1.0f), std::memory_order_relaxed);
 }
+// FORK: keep the original occlusion amount until the user changes it.
+static std::atomic<float> g_ao_strength{1.0f};
+float ao_strength() { return g_ao_strength.load(std::memory_order_relaxed); }
+void set_ao_strength(float v) {
+    g_ao_strength.store(std::isfinite(v) ? std::clamp(v, 0.0f, 1.0f) : 1.0f, std::memory_order_relaxed);
+}
 float bloom_strength() { return g_bloom.load(std::memory_order_relaxed); }
 void set_bloom_strength(float v) {
     if (!std::isfinite(v)) v = 1.0f;

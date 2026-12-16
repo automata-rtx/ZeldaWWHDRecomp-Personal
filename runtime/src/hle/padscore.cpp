@@ -14,6 +14,9 @@
 #include "../mods/story_scenes.h"
 #include "../motion/motion.h"
 #include "../rumble.h"
+#if WWHD_DECOMP
+#include "../t60/t60.h"
+#endif
 
 namespace interp { bool repeat_input(); uint64_t logic_steps(); }
 
@@ -85,7 +88,11 @@ HLE(padscore, KPADReadEx) {
     }
     static uint32_t last = 0;
     static input::PadState last_p;
-    const bool repeat = interp::repeat_input();
+    bool repeat = interp::repeat_input();
+#if WWHD_DECOMP
+    // FORK: Like VPADRead, sample live on logic steps, even on an interpolation pass.
+    if (repeat && wwhd_t60_input_step()) repeat = false;
+#endif
     input::PadState p = repeat ? last_p : crashrec::read(1);  // see interp.cpp; crash recovery records/replays it
     if (!repeat && latency_test::on()) latency_test::pad(p.buttons, p.ly);  // (test: latency_test.h)
     if (!repeat) mods::pad_play_rules(p);  // L and d-pad down by whether Link plays (input_map::play_buttons)

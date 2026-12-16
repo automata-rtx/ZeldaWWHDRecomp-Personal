@@ -1,5 +1,6 @@
 // Gyro (motion) input for the virtual GamePad (see motion.h).
 #include "motion.h"
+#include "../fork/gyro.h"  // FORK: SDL diagnostics
 
 #include <algorithm>
 #include <atomic>
@@ -43,6 +44,7 @@ const bool g_log = getenv("WWHD_GYRO_LOG") != nullptr;  // raw samples and the a
 
 struct Device {
     Fusion fusion;
+    bool resume = false;       // FORK: don't integrate the interval spent in the overlay
     uint64_t last_ns = 0;
     Clock::time_point seen{}, moved{}, log_at{};
     bool stalled = false;       // "no motion" logged, waiting for samples again
@@ -53,6 +55,7 @@ struct Device {
     Vec3 last_gyro, last_acc;
 };
 constexpr uint64_t kNone = ~0ull, kDsuDevice = ~1ull, kPhoneDevice = ~2ull, kRemoteDevice = ~3ull;
+std::map<uint64_t, SensorPair> g_sensor_reports; // FORK: includes devices that haven't produced a pair yet
 std::map<uint64_t, Device> g_devices;   // controllers, DSU slot and this device (distinct reserved ids)
 uint64_t g_active = kNone;              // the device that turns the virtual GamePad
 Aim g_pending;                          // the active device's aim not yet read by the game
@@ -82,7 +85,7 @@ void feed(uint64_t id, uint64_t t_ns, Vec3 gyro_h, Vec3 acc_h) {
     // dt from the sensor's own clock; the arrival time when that clock does not advance plausibly (a
     // driver without timestamps, a clock that stalls or wraps): the motion must never stop because of it
     float dt = 0;
-    if (!fresh) {
+    if (!fresh && !d.resume) {  // FORK: a fresh time base after capture or a stall
         const double ds = d.last_ns && t_ns > d.last_ns ? (double)(t_ns - d.last_ns) * 1e-9 : -1.0;
         if (ds > 0 && ds < 0.25) {
             dt = (float)ds;
@@ -96,6 +99,7 @@ void feed(uint64_t id, uint64_t t_ns, Vec3 gyro_h, Vec3 acc_h) {
         }
         if (d.stalled) log_msg("[gyro] motion from %s again (after %.1f s without samples)", device_name(id).c_str(), secs(now - d.seen));
     }
+    d.resume = false; // FORK
     d.stalled = false;
     d.last_ns = t_ns;
     d.seen = now;
@@ -280,6 +284,7 @@ void set_settings(const Settings& in) {
             log_msg("[gyro] source: %s", source_label(s.source));
             // the virtual GamePad stays where it is (the game would see a jump otherwise)
             g_devices.clear();
+            g_sensor_reports.clear(); // FORK: don't report the old source
             g_active = kNone;
             g_pending = {};
             g_mouse_dx = g_mouse_dy = 0;
@@ -353,6 +358,7 @@ void set_device_sensors_available(bool available) {
 }
 void controller_gone(uint64_t device) {
     std::lock_guard lk(g_mu);
+    g_sensor_reports.erase(device); // FORK
     if (g_devices.erase(device) && (g_settings.source == kController || g_settings.source == kAuto)) log_msg("[gyro] %s disconnected", device_name(device).c_str());
     if (g_active == device) {
         g_active = kNone;
@@ -478,7 +484,8 @@ VpadMotion vpad(bool repeat) {
         aim = g_settings.tuning.apply(g_pending);
         g_pending = {};
         auto it = g_devices.find(g_active);
-        if (it != g_devices.end() && !it->second.stalled && secs(now - it->second.seen) > 1.0) {
+        // FORK: paused fusion doesn't mean the SDL streams have stopped.
+        if (it != g_devices.end() && !it->second.resume && !it->second.stalled && secs(now - it->second.seen) > 1.0) {
             it->second.stalled = true;
             log_msg("[gyro] no motion from %s for 1 s (the window lost focus, or the controller stopped sending)",
                     device_name(g_active).c_str());
@@ -495,6 +502,28 @@ VpadMotion vpad(bool repeat) {
     }
     g_last = g_pad.vpad();
     return g_last;
+}
+
+// FORK: observing a sensor must never select a controller or turn the GamePad.
+void report_sensors(uint64_t id, const SensorPair* pair) {
+    std::lock_guard lk(g_mu);
+    if (pair) g_sensor_reports[id] = *pair;
+    else g_sensor_reports.erase(id);
+    if (!pair || !pair->have_accel || !pair->live(sensor_ms())) {
+        if (auto it = g_devices.find(id); it != g_devices.end()) it->second.resume = true;
+        if (g_active == id) g_pending = {};
+    }
+}
+
+// FORK: describe each SDL stream separately, including a missing first sample.
+static std::string controller_status() {
+    const auto now = sensor_ms();
+    std::string out;
+    for (const auto& [id, pair] : g_sensor_reports) {
+        if (!out.empty()) out += "\n";
+        out += pair.status(now, device_name(id));
+    }
+    return out;
 }
 
 std::string status() {
@@ -514,7 +543,12 @@ std::string status() {
     case kDevice:
     case kController: {
         auto it = g_devices.find(g_active);
-        if (it != g_devices.end() && secs(Clock::now() - it->second.seen) < 1.0)
+        // FORK: SDL can still report raw samples when gameplay fusion is paused.
+        const bool recent = it != g_devices.end() && secs(Clock::now() - it->second.seen) < 1.0;
+        if (source == kController && (g_active != kRemoteDevice || !recent)) {
+            if (auto s = controller_status(); !s.empty()) return s + stick;
+        }
+        if (recent && !it->second.resume)
             return (it->second.fusion.calibrated() ? "Receiving motion." :
                     source == kDevice ? "Receiving motion; calibrating (rest the device for a second)."
                                                  : "Receiving motion; calibrating (rest the controller for a second).") + stick;
