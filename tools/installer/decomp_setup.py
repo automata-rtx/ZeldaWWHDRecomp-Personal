@@ -146,6 +146,17 @@ def cache_dir(data_dir, rev):
     return os.path.join(data_dir, "decomp-src", rev[:12])
 
 
+# FORK (docs/fork/build.md): a dev install's setup keeps decl_table.py's per-unit cache (decl_cache.py) in
+# DATA/decomp-cache/decl-db, so a rebuild after a change to the decompilation recomputes only what the change touches
+# (upstream: --no-cache, one full run per pin). On only when WWHD_FORK_DECL_CACHE=1 (tools/fork/setup-dev.sh sets it);
+# cap WWHD_DECOMP_BUILD_CACHE_MB (default here 1024). Releases' setup runs as upstream's.
+def fork_decl_cache(data_dir):
+    if os.environ.get("WWHD_FORK_DECL_CACHE") != "1":
+        return ["--no-cache"]
+    os.environ.setdefault("WWHD_DECOMP_BUILD_CACHE_MB", "1024")
+    return ["--cache", os.path.join(data_dir, "decomp-cache", "decl-db")]
+
+
 def fetch_source(s, data_dir, d):
     """The decompilation's source at the pinned commit (manifest "decomp": revision, tree_sha256, url,
     download_bytes) in cache_dir(): reused when it is there and checks out, else downloaded and checked.
@@ -516,7 +527,7 @@ def build_once(s, ctx, tc, jobs, mode="fast", code_mods=False, keep_work=False, 
             [capstone] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])),
             PATH=os.pathsep.join([cxx_dir, os.environ.get("PATH", "")]))
         s.run_logged([*PY, os.path.join(s.PKG, "tools", "decomp_build", "decl_table.py"), src, gen_dir,
-                      os.path.join(out, "verify", "image.bin"), rpx, decl, "--jobs", str(jobs), "--no-cache"],
+                      os.path.join(out, "verify", "image.bin"), rpx, decl, "--jobs", str(jobs)] + fork_decl_cache(data_dir),
                      env=denv, what="making the declaration table (decl_table.py)")
         shutil.rmtree(lp(os.path.join(decl, "work")), ignore_errors=True)  # (its working files: the table is kept)
         times["decl"] = time.time() - t0

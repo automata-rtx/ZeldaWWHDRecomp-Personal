@@ -13,6 +13,9 @@ WUA="${WWHD_WUA:-F:/Games/WindWakerHD/Legend of Zelda, The - The Wind Waker HD (
 # reuse the pinned compiler already unpacked for the runtime build instead of a second download into data/toolchain
 export WWHD_TOOLCHAIN_DIR="$TC/llvm-mingw-20260922-ucrt-x86_64"
 export WWHD_SETUP_NONINTERACTIVE=1
+# the declaration table's per-unit cache in the dev install (tools/installer/decomp_setup.py fork_decl_cache)
+export WWHD_FORK_DECL_CACHE=1
+export WWHD_DECOMP_BUILD_CACHE_MB="${WWHD_DECOMP_BUILD_CACHE_MB:-1024}"  # its size cap
 
 cd "$DEV"
 args=(--decomp --yes --no-launch --no-shortcuts)
