@@ -54,7 +54,15 @@ inline void test_wall_climb() {
     assert(!s.request(2, 14, 0x30));
     // A checked step can release a pair, including after a held step.
     // Missing evidence on the next boundary immediately restores the hold.
-    assert(s.request(3, 20, 0x3d, true));
+    for (uint32_t start : {0x3du, 0x3eu}) {
+        wall_climb::State entry;
+        assert(!entry.request(3, 18, start, true));
+        assert(entry.request(3, 19, start, false));
+        assert(!entry.request(3, 20, start, true));
+        assert(entry.request(3, 21, 0x30, false));
+        assert(!entry.request(3, 23, 0x30, false));
+    }
+    assert(!s.request(3, 20, 0x3d, true));
     assert(!s.request(3, 21, 0x3f, true));
     assert(s.request(3, 22, 0x40, false));
     assert(!s.request(3, 23, 0x40, true));

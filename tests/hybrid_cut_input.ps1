@@ -17,6 +17,19 @@ try {
         $part[0].Value
     }
     & {
+        (Export-CutPath J3DAnimation '^s32 J3DFrameCtrl::checkPass\(.*?^\}') -replace 'J3DFrameCtrl::','Playback::'
+        (Export-CutPath d/d_s_play '^s8 dScnPly::dScnPly_ply_c::calcPauseTimer\(.*?^\}') -replace 'dScnPly::dScnPly_ply_c::',''
+        'static void finishPhysicalStep() {'
+        Export-CutPath f_ap/f_ap_game '^    if \(fork60::mode\(\) == 1\).*?t60_step_counter_advance\(\);'
+        '}'
+        # Flat +Z, no foot blend, gravity or external movement.
+        'void daPy_lk_c::posMoveFromFootPos() {'
+        '    const float dt=t60::dt(); speedF=mNormalSpeed; speed.z=speedF;'
+        Export-CutPath '03' '^    if \(dt != 1\.0f\) \{\s*/\* true60 \(the per-step movement rule\).*?^        const f32 p\[3\].*?;'
+        '        double v[3]={0,0,mv->z*dt};'
+        Export-CutPath '03' '^        f32 q\[3\];\s*/\* true60 \(d_a_player_posadd_t60.h\).*?^    \} else \{.*?^    \}'
+        Export-CutPath '04' '^    mOldSpeed.copy\(speed\);'
+        '}'
         (Export-CutPath J3DAnimation '^namespace j3d_t60 \{.*?^void J3DFrameCtrl::update\(\) \{.*?^\}') -replace 'void J3DFrameCtrl::update','void Playback::update'
         Export-CutPath SSystem/SComponent/c_lib '^#define T60_SMOOTH\(.*?^    \}'
         Export-CutPath SSystem/SComponent/c_lib '^f32 cLib_addCalc\(be<f32>\* pValue.*?^\}'
@@ -47,7 +60,7 @@ try {
     & $Compiler -static -std=c++20 -O2 -ffp-contract=off -Wall -Wextra -Werror "-I$out" -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_cut_input.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Cut fixture compilation failed' }
     & "./$out/check.exe"
-    if ($LASTEXITCODE) { throw 'Cut input checks failed' }
+    $failed = $LASTEXITCODE
     if ($NegativeControls) {
         foreach ($key in 'early','lost','double','expiry','window') {
             # Keep expected failures out of the calling suite's $LASTEXITCODE.
@@ -63,4 +76,5 @@ try {
             Write-Output $result
         }
     }
+    if ($failed) { throw 'Cut input checks failed' }
 } finally { Pop-Location }

@@ -4,6 +4,45 @@
 
 Fixture passes cover the named contracts. Projectile original and legacy scheduling, lift endpoint arithmetic, and whole-step bridge and sand checks are compatibility evidence. Source review flags and synthetic reproductions leave live behavior unresolved.
 
+## Transition and contact regressions
+
+Run `pwsh -File tools/fork/hybrid-regressions.ps1` from the parent repo. It rebuilds the affected offline fixtures. The full `hybrid-check.ps1` includes this run. Both require the decomp checkout. Neither starts the game. Run only one copy of each fixture at a time because the compiler replaces its executable in a shared build directory.
+
+The table records gaps found at parent `9ba43698`, decomp `5be8f4d6`. Each row names a test that requires correct behavior even while the bug is open. Failure counts include repeated samples after the first divergence. They do not measure gameplay frequency.
+
+| Check | What the previous fixture missed | Required evidence |
+|---|---|---|
+| `hop-launch` | Installing an airborne procedure skipped the side-hop initializer. | Start moving under lock-on, then dodge either way on either half. Keep the ground travel already spent. Check launch, XYZ and speed against the gravity-before-movement arc. |
+| `dodge-input` | The held movement entry covered sword input only. | Tap or hold A while entering a strafe. Check a single eligible dodge and no delayed duplicate. Include disabled input, other prompts and an already-held button. |
+| `thrust-thaw` | The cut fixture resumed with two half steps even when the scene resumes with one full step. | Request hit stop in either half. Check elapsed attack time, travel, speed and sound through pause, thaw and return to split play. Compare with an uninterrupted thrust. |
+| `sword-handoff` | The slower receiver always had an active closing sweep. | Follow the last active half through blade registration, collision, Orca's guard and lesson progress. Include a miss and reject duplicate credit. |
+| `arrow-water` | Expecting zero registrations on water entry hid earlier hits. The switch fixture supplied its own hit. | Clip at the water surface. Check a joint and an arrow switch before entry, a wrong switch type, a miss, a dry path and targets beyond the surface. Check both hit delivery and the resulting impact or splash. |
+| `arrow-rebound` | Only a first-half stone hit exercised the return path. | Strike on either side of the half-step boundary. Check the stopped position, first return sweep, velocity, spin and single effect through subsequent travel. |
+| `head-damage` | A fixed health subtraction bypassed attack classification on detached Stalfos heads. | A landed jump cut retains its own damage if Link starts a spin before the read. Check a miss, protection and a separate spin contact. |
+| `upper-landing` | The simulated floor counted equality as penetration. | Use the game's strict ground check, derive first contact from the move-before-gravity arc and follow the Stalfos upper body through landing and recovery. |
+| `rope-hint` | Rope damage and retirement never exercised a replacement cut at timer expiry. | Cut before, at and after expiry. Check register `0xA507`, the type-6 hint decision and request count. Include weak hits, saturation and the final break. |
+| `swift-wind` | The Swift Sail setter did nothing in the fixture. | Turn across a wind-sector boundary in either direction and jump on either half. Check the saved heading and the next weather update. Include no jump, no crossing and ordinary sail. |
+| `landing-turn` | Countdown and steering were tested separately. | Land on flat water in either half. Follow recovery through expiry with both turn directions and a straight course. Check speed, heading and XZ against native steering order. |
+| `flower-draw`, `grass-draw` | Tests bypassed pending ground placement or checked only particle timers. | Use real packet setup, update and cut paths with 17 flowers or 31 grass blades. Add zero to three pictures between physical samples, including an intervening camera that culls the plants. Check ground queries, height, eligibility, a brief crossing, a miss and single drops. |
+
+**First offline results, December 17.** All 12 cases reproduced across 13 checks. The fixtures run gameplay code with controlled input, collision geometry, poses and engine services. The results establish reachable failures within those scenarios. They leave live placement and encounter frequency open.
+
+- A dodge on the second half could lose the A press. When launched, a hop could erase forward travel and spend a full step on its first half. A thrust resumed short after hit stop.
+- Orca missed a final active sweep ending on the first half. An arrow lost a valid switch hit before entering water. A stone rebound could spend a full original tick stationary.
+- A Stalfos head took four damage for a two-damage jump cut when Link started a spin before the read. The upper body could recover one original tick late. A second rope cut at expiry could suppress the pending hint.
+- A jump saved the wrong Swift Sail wind sector. Turning through landing recovery changed heading and travel. One extra picture changed a missed cut into a drop for both grass and flowers.
+
+The runtime climbing check also required a hold on verified wall entry after that restriction had been lifted. It now checks both entry procedures, loss of verification and recovery. Unverified entry still requires a hold.
+
+**After the fixes, December 17.** The full offline suite passed all 13 groups and 61 selected runtime tests. Additional probes cover backflip and roll entry, a submerged moving wall, rising and receding water, a reused lift slot, pitched travel after landing and wind changes in both actor orders. Orca's test exercises his teaching guard. Other slow receivers need their own proof of delivery if an attack ends between polls. The [playtest routes](../docs/fork/hybrid-60.md#transition-and-contact-fixes) cover integration with live actors and terrain.
+
+**When extending coverage**
+
+- Start before the decision under test. Exercise both entry phases, including a transition back from full steps where relevant. Keep an independent elapsed-time or geometry reference and at least one control that would expose a bad fixture.
+- Follow both sides through the next consumer and the first opportunity for a duplicate. Record the first divergence. Keep effects, timers and subsequent movement under test after contact.
+- Use real gameplay branches for the decision and the response. State which inputs, poses, terrain, audio or save services are simulated. A deterministic offline reproduction leaves real placement, frequency and interaction with other actors open.
+- Register each new regression ID with its fixture in `tools/fork/hybrid-regressions.ps1`. Call `hybridCheck` on the actual observations and return `hybridResults()` after independent cases. Keep setup and extraction failures fatal. A missing, duplicate, malformed or failed result cannot pass. Retain the failing example after correcting gameplay.
+
 ## Ground controls and sailing
 
 - `hybrid_walk_input` follows normal speed and heading through foot movement. `hybrid_cut_input` exercises buffered presses, hit windows, combo expiry and travel. `hybrid_climb` covers wall entry and sustained push delays. Check actual animation and collision together on uneven ground.

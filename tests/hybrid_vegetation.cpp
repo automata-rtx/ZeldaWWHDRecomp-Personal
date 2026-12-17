@@ -8,6 +8,7 @@
 #include "d/fork_contact_server.h"
 #include "d/fork_grass.h"
 #include "pickup.inc"
+#include <cstring>
 #include <cassert>
 #include <cstdio>
 #include <unordered_map>
@@ -18,6 +19,7 @@ extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" int wwhd_t60_held(unsigned) { return 0; }
 unsigned wwhd_t60_steps=2, wwhd_t60_first=1, wwhd_t60_tick30=0, wwhd_t60_step_counter=12;
 float wwhd_t60_dt=.5f;
+#include "hybrid_plant_draw.h"
 static std::unordered_map<unsigned,unsigned> tags;
 void wwhd_t60_latch_set(unsigned k,unsigned t) { tags[k]=t; }
 int wwhd_t60_latch_pending(unsigned k,unsigned t) { return tags.count(k) && tags[k]==t; }
@@ -33,14 +35,16 @@ template<class T> struct FixtureLocal {
 }
 using namespace GrassHD;
 constexpr u32 packet=0x20000, playAddr=0x1000, attacker=0x9000, obj=0xa000;
-int polls, particles, randoms, drops, sounds, pushes, recoveries;
+int polls, particles, randoms, drops, sounds, pushes, recoveries, queries;
 float bladeX;
 unsigned mask;
 namespace GrassHD::FixtureData {
 enum : unsigned { zero=0x8100, one, monotone=0x8110, stageHyrule, windScale=0x8120,
  maxWind=0x8130, counterTimer=0x8140, sincosTable=0x8150, stayRoomNo=0x8160,
  cutSoundFlag=0x8170, bendRadius=0x8180, massHeight=0x8190, hitAssertFile, hitAssertCondition,
- angleGuard=0x81a0, cutAngle, cutParticleLift=0x81b0, roomControl, emptyString, safeStringVtable };
+ angleGuard=0x81a0, cutAngle, cutParticleLift=0x81b0, roomControl, emptyString, safeStringVtable,
+ matrixStack=0x8200, clipper=0x8300, originalFar=0x8600, farScale=0x8610, clipRadius=0x8620,
+ viewMatrix=0x8700, opaqueDrawBuffer=0x8800, baseAnimationCount=0x8810 };
 }
 namespace GrassHD::FixtureSDK {
 u32 dComIfGp_get() { return playAddr; }
@@ -48,7 +52,8 @@ void HitInfo_construct(HitInfo* h) { h->mpAtHitObj=0; }
 u32 dCcMassS_Mng__Chk(u32, u32 p, be<u32>* actor, HitInfo* h) {
     ++polls;
     float x = at<Vector>(p)->x;
-    if ((bladeX-x)*(bladeX-x)>1) return 0;
+    // Horizontal swing at floor height. Pending blades start above it.
+    if ((bladeX-x)*(bladeX-x)>1 || std::fabs(float(at<Vector>(p)->y))>1) return 0;
     *actor=(mask & 2) ? attacker+0x400 : attacker;
     at<dCcMassS_HitInf>(gabi::ea(h))->mpCoObj=at<MassCollisionObj>(obj+0x400);
     h->mpAtHitObj=obj;
@@ -75,6 +80,19 @@ int cLib_chaseAngleS(...) { return 0; }
 void cM3dGCyl__SetR(...) {}
 void cM3dGCyl__SetH(...) {}
 float dKyw_get_wind_pow() { return 0; }
+int fopOvlpM_IsPeek() { return 0; }
+float checkGroundY(u32) { ++queries; return 0; }
+float cM_rndF(float) { return 0; }
+void dGrass_room_c__newData(u32 room,u32 data) { at<dGrass_room_c>(room)->newData(data); }
+void mDoMtx_YrotS(...) {}
+void mDoMtx_XrotM(...) {}
+void mDoMtx_YrotM(...) {}
+void PSMTXCopy(...) {}
+void PSMTXTrans(...) {}
+void J3DUClipper__calcViewFrustum(...) {}
+int J3DUClipper__clip(...) { return plantDraw::offscreen; }
+void J3DDrawBuffer__entryImm(...) {}
+void buildShaders(...) {}
 }
 void grass60_recover_between(u32,u32) {}
 void grass60_restore_all(u32,u32) {}
@@ -85,7 +103,9 @@ float grass60_wind_time(u32,u32,float) { return 0; }
 #define SDK FixtureSDK
 #define Data FixtureData
 #define Local FixtureLocal
+#define PORT_CHEAPIB_SITE(...)
 #include "grass.inc"
+#undef PORT_CHEAPIB_SITE
 #undef Local
 #undef Data
 #undef SDK
@@ -324,5 +344,21 @@ int main() {
     arc();
     trunk();
     server();
-    std::puts("PASS grass contacts, cuts, recovery, blade segments, mass displacement and legacy control");
+    at<CollisionObject>(obj)->mAtType=2;
+    plantDraw::check("grass-draw",31,30,[p](int count) {
+        std::memset(static_cast<void*>(p),0,sizeof(*p));
+        mode=1;
+        queries=drops=0;
+        for (int i=0;i<count;++i) {
+            gabi::FixtureLocal<Vector> pos;
+            pos->x=i*8.f; pos->y=32; pos->z=0;
+            p->setData(gabi::ea(&p->mGrassData[i]),i,pos.a,0,7);
+        }
+    },[](int phase,float x) { sample(phase,x,1); },[p] { p->update(); },[p](int index) {
+        int grounded=0;
+        for (auto& data : p->mGrassData) grounded += data.mState==2;
+        auto& target=p->mGrassData[index];
+        return plantDraw::State{queries,grounded,drops,target.mAnimIdx<0,target.mPos.y};
+    });
+    return hybridResults();
 }

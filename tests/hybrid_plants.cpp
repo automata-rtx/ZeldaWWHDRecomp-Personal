@@ -14,6 +14,7 @@ unsigned mode = 1;
 extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 unsigned wwhd_t60_steps=2, wwhd_t60_first=1, wwhd_t60_tick30=0, wwhd_t60_step_counter=10;
 float wwhd_t60_dt=.5f;
+#include "hybrid_plant_draw.h"
 using namespace gabi;
 constexpr u32 play=0x1000, packet=0x20000, linkAddr=0x120000, body=0x121000, obj=0x122000;
 static u32 scratch=0x130000;
@@ -50,7 +51,7 @@ u32 flowerCheckMass(void* ptr,void* pos,void* out,void* info) {
     const float dx=bladeX-center.x, dz=bladeZ-center.z;
     auto& actor=*static_cast<be<u32>*>(out);
     actor=0;
-    if (dx*dx+dz*dz>4) return 0;
+    if (dx*dx+dz*dz>4 || std::fabs(float(center.y))>1) return 0;
     if (mask&1) { hit.mpAtObject=at<dCcD_GObjInf>(obj); actor=linkAddr; }
     if (mask&2) { hit.mpCoObject=at<dCcD_GObjInf>(obj+0x400); actor=body; }
     return mask;
@@ -86,17 +87,24 @@ void flowerCMtx_YrotM(void*,s32) {}
 void flowerCMtx_XrotM(void*,s32) {}
 void flowerMatrixCopy(void*,void*) {}
 void flowerCLib_calcTimer(void* p) { auto& t=*static_cast<u8*>(p); if(t) --t; ++timers; }
-s32 flowerFrustumCheck(void*,void*,void*,f32) { return 0; }
+s32 flowerFrustumCheck(void*,void*,void*,f32) { return plantDraw::offscreen; }
 void flowerDrawListEntry(void*,void*,u32) {}
 void dFlower_packet_c::prepareGraphics() {}
-f32 checkGroundY(void*) { std::abort(); }
+static int queries;
+static f32 normalAnimationRange=8;
+f32 checkGroundY(void*) { ++queries; return 0; }
+s32 flowerFopOvlpM_IsPeek() { return 0; }
+f32 flowerCM_rndF(f32) { return 0; }
 #define PORT_CHEAPIB_SITE(...)
 #define flowerRoomColors (*at<flower::RoomColors>(0x140000))
 #define Local Scratch
 #define dComIfGp_get() at<u8>(::play)
 #undef guest_str
 #define guest_str(x) 0u
+template<class R, class... Args> R unexpectedTextureLoad(Args...) { std::abort(); }
+#define call_ptr unexpectedTextureLoad
 #include "flower.inc"
+#undef call_ptr
 #undef Local
 #undef dComIfGp_get
 
@@ -280,5 +288,27 @@ int main() {
         sample(3-phase,0);
         assert(f.mAnmIdx==12 && p->mAnm[12].mBend==12490);
     }
-    std::puts("PASS flower phases, bends, recovery, slot reuse, rewards, effects, timer and legacy");
+    assert(!queries);
+    blade->mAtType=2;
+    plantDraw::check("flower-draw",17,8,[](int count) {
+        std::memset(static_cast<void*>(p),0,sizeof(*p));
+        mode=1;
+        queries=drops=0;
+        // Room setup is already complete. A culled tail bypasses the
+        // first texture load while preserving the native pending flags.
+        p->mData[199].mFlags=F::FLAG_CULLED;
+        p->mRoom[0].mpHead=&p->mData[199];
+        for(int i=0;i<count;++i) {
+            Scratch<cXyz> pos;
+            pos->set(i*8.f,32,0);
+            p->setData(&p->mData[i],i,1,pos.get(),0,7);
+        }
+    },[](int phase,float x) { sample(phase,x); },[] { p->update(); },[](int index) {
+        int grounded=0;
+        for (auto& data : p->mData)
+            grounded += (data.mFlags & (F::FLAG_ACTIVE|F::FLAG_GROUND_PENDING)) == F::FLAG_ACTIVE;
+        auto& target=p->mData[index];
+        return plantDraw::State{queries,grounded,drops,bool(target.mFlags&F::FLAG_CUT),target.mPosition.y};
+    });
+    return hybridResults();
 }

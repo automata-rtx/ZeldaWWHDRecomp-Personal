@@ -2,6 +2,7 @@
 #include "SSystem/SComponent/c_cc_s.h"
 #include "d/fork_blade_server.h"
 #include "d/actor/d_a_player_at_t60.h"
+#include "hybrid_checks.h"
 #include <cassert>
 #include <cmath>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 #undef assert
 #define assert(ok) do { if (!(ok)) { std::fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#ok); std::exit(1); } } while (0)
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
+extern "C" __declspec(dllimport) unsigned __stdcall SetErrorMode(unsigned);
 void ppc_trap(Cpu*, uint32_t) { std::abort(); }
 unsigned mode = 1, held = 0;
 extern "C" unsigned wwhd_fork_hybrid() { return mode; }
@@ -36,6 +38,7 @@ static cCcD_Obj* collider(unsigned pos, unsigned status, unsigned actor, unsigne
 }
 // Simulate only the API calls made by Link's submission branch. Real
 // guest offsets and the actual registration bits feed the server filter.
+namespace {
 namespace LinkItemConstants { enum { daPyItem_SWORD_e=1 }; }
 namespace LinkCollisionConstants { enum { daPyRFlg0_UNK1=1, daPyProc_CUT_TURN_e=2, daPyProc_CUT_ROLL_e=3 }; }
 namespace LinkCollisionApi {
@@ -65,9 +68,38 @@ static void submit(unsigned link, int mCurProc, unsigned rflg, int mEquipItem=1)
     registered=masses=moves=LinkCollisionApi::spinMoves=0;
     #include "submit.inc"
 }
+}
 #include "hybrid_collision_dispatch.h"
+
+// Actor and server translation units use different views of guest memory.
+void orcaChecks();
+static auto& lessonServer = *gabi::at<cCcSState>(0xa000);
+void lessonCollider(u32 obj,u32 status,u32 actor,u32 id,short profile) {
+    auto* c=collider(obj,status,actor,id,profile);
+    c->__vtbl=gabi::at<CcObjectVtable>(0x500);
+    c->__vtbl->ClrAtHit=1;
+    c->__vtbl->ClrTgHit=2;
+    c->mStts->__vtbl=gabi::at<CcStatusVtable>(0x600);
+}
+void lessonSet(u32 obj) { lessonServer.Set(gabi::at<cCcD_Obj>(obj)); }
+void lessonBegin(bool block) {
+    if (!lessonActive)
+        lessonServer.mObjCount=lessonServer.mObjAtCount=lessonServer.mObjTgCount=lessonServer.mObjCoCount=0;
+    lessonServer.__vtbl=gabi::at<CcServerVtable>(0x700);
+    divide=true;
+    reject=block;
+    lessonActive=true;
+}
+void lessonMove() {
+    t60_set_dt(1); // execute restored the scene dt before the collision pass
+    if (fork60::step()) lessonServer.Move();
+    hybridCheck("sword-handoff",!lessonServer.mObjCount && !lessonServer.mObjTgCount &&
+                !lessonServer.mObjAtCount,"Move retained collision lists");
+}
+
 int main() {
     using namespace fork60::blade;
+    SetErrorMode(3);
     assert(VirtualAlloc(PPC_MEM_BASE, 0x50000, 0x3000, 4) == PPC_MEM_BASE);
     constexpr unsigned link = 0x1000, base = link + 0x7b1c;
     auto* sword = collider(base, 0x2000, link, 25, 0xa8);
@@ -236,4 +268,7 @@ int main() {
     assert(!Sweep(sword).base);
     ::mode = 1;
     dispatchChecks();
+    assert(VirtualAlloc(PPC_MEM_BASE+0x101f0000,0x10000,0x3000,4)==PPC_MEM_BASE+0x101f0000);
+    orcaChecks();
+    return hybridResults();
 }

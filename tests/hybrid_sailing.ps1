@@ -10,6 +10,7 @@ try {
     $exec = "$src/d/actor/d_a_ship_exec.cpp"
     $timing = "$src/include/d/actor/d_a_ship_t60.h"
     $lib = "$src/SSystem/SComponent/c_lib.cpp"
+    $weather = "$src/d/d_kankyo_wether.cpp"
     $flags = @('-std=c++20', '-ffp-contract=off', '-DGABI_GAME_BUILD=1',
                '-isystem', "$src/include", '-isystem', 'decomp/tools/verify/include', '-isystem', 'runtime/include')
     # The normal guest data mapper supplies these guards and initializers.
@@ -34,7 +35,16 @@ try {
         Get-SailingCode $timing 'template <int = 0> struct Ship60Dt1' '/* the water shadow'
         Get-SailingCode $lib '#define T60_SMOOTH(' '#define T60_SMOOTH2('
         Get-SailingCode $lib 'f32 cLib_addCalc(be<f32>* pValue' '/* 0200ED84 */'
-        Get-SailingCode "$src/d/d_kankyo_wether.cpp" '// FORK: Two exponential chases' '/* 0257D398 */'
+        Get-SailingCode $weather '// FORK: Two exponential chases' '/* 0257D398 */'
+        Get-SailingCode $weather 'static void dKyw_tact_wind_set(' '/* 0257E52C */'
+        Get-SailingCode $weather 'static s32 dKyw_get_tactwind_dir(' '/* 0257E594 */'
+        # dKyw_wind_set, ordinary sea with no override. Keep angle selection,
+        # lookup and direction chases. Room power is controlled independently.
+        'static void consumeWind() { float x,y,z;'
+        Get-SailingCode $weather '        u32 first = 0, second = 0;' '        u32 mode = roomWind'
+        '        (void)yBits; float damping=.1f, step=.01f, minimum=.001f;'
+        Get-SailingCode $weather '        forkWindChase(0, environment()' '        env = dKy_getWeatherEnvlight();'
+        '}'
         's16 cLib_addCalcAngleS(be<s16>* pValue, s32 target, s32 scale, s32 maxStep, s32 minStep) { assert(t60::dt()==1);'
         $angle = Get-SailingCode $lib 's16 cLib_addCalcAngleS(be<s16>*' '/* 0200F428 */'
         $angle.Substring($angle.IndexOf('    s32 x = *pValue;'))
@@ -57,7 +67,7 @@ try {
         'void daShip_c::move() { if (checkStateFlg(daSFLG_FLY_e)) {'
         Get-SailingCode $exec '                auto* helm = sailing::sample(this);' '                mBeltSpeed.copy'
         '} else {'
-        Get-SailingCode $exec '                const s16 t60pitch =' '                if ((u8)ship_exec_play()->mEventRun'
+        Get-SailingCode $exec '                auto* const helm = sailing::sample(this);' '                if ((u8)ship_exec_play()->mEventRun'
         '}'
         'gabi::Local<cXyz> xz3; xz3->x=current.pos.x-start.x; xz3->z=current.pos.z-start.z; float prev_fwdvel=mFwdVel;'
         Get-SailingCode $exec '    bool t60fwd = true;' '    setEffectData(mWaterY'

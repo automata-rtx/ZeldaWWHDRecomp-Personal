@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <unordered_map>
+#include "hybrid_checks.h"
 #include "hybrid_reference.h"
 using u8=uint8_t; using u16=uint16_t; using u32=uint32_t; using u64=uint64_t;
 using s8=int8_t; using s16=int16_t; using s32=int32_t; using f32=float;
@@ -28,6 +30,8 @@ template<class T> T* at(u32 p){
     if (p==0x101FF558) return reinterpret_cast<T*>(&frame);
     return reinterpret_cast<T*>(uintptr_t(base)+p);
 }
+template<class T> T load(u32 p){T v; std::memcpy(&v,at<void>(p),sizeof v); return v;}
+template<class T> void store(u32 p,T v){std::memcpy(at<void>(p),&v,sizeof v);}
 float fmuls_ppc(float x,float y){return x*y;}
 float fadds_ppc(float x,float y){return x+y;}
 float fsubs_ppc(float x,float y){return x-y;}
@@ -52,6 +56,8 @@ struct cM3dGPla { cXyz mNormal{0,0,-1}; } plane;
 struct {
     float wall=1e9f, water=-1e9f;
     int lines{},sounds{},particles{},reg{},mass{},splashes{},deletes{},blur{},reflect{},aim{},roll{},catches{},stone{};
+    int soundId{},particleId{},writes{};
+    cXyz particlePos,ripplePos;
     u32 lockHit{},tag{},attached{},carried{},jointSticks{};
     bool moving{},removed{};
     cXyz start,end,from[8],to[8];
@@ -97,7 +103,16 @@ void PSMTXCopy(Matrix*,Matrix*){}
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 extern "C" unsigned wwhd_fork_hybrid(){return mode;}
-void wwhd_t60_latch_set(unsigned key,unsigned step){assert(step==wwhd_t60_step_counter);world.tag=key;}
+static std::unordered_map<unsigned,unsigned> tags;
+static u32 switchAddress;
+void wwhd_t60_latch_set(unsigned key,unsigned value){
+    tags[key]=value;
+    if (key==(switchAddress|3u) || key==(switchAddress|1u)) return;
+    assert(value==wwhd_t60_step_counter);
+    world.tag=key;
+}
+int wwhd_t60_latch_pending(unsigned key,unsigned value){return tags.count(key) && tags[key]==value;}
+extern "C" int wwhd_t60_held(unsigned){return 0;}
 void phase(unsigned k, unsigned m=1, unsigned n=2){
     ++wwhd_t60_step_counter;
     mode=m;
@@ -123,36 +138,49 @@ enum : u32 { A_procMove=1,A_procStop_BG,A_procReturn,A_procWater,A_procStop_Acto
 struct ArrowWords { u32 x,y,z; };
 struct ArrowCapsuleGeometry { cXyz mStart,mEnd; };
 struct dCcD_GObjAt { cXyz mHitPos,mVec; int mRPrm{}; };
+template<class T> struct Ref { T* ptr{}; T* get() const {return ptr;} };
+struct Status { Ref<void> mp_actor; unsigned m_apid; };
 struct dCcD_GObjInf {
+    Ref<Status> mStts;
+    struct { unsigned mType{}; } mObjAt;
     dCcD_GObjAt mGObjAt;
-    struct { unsigned mSPrm{}; } mGObjTg;
+    struct { unsigned mSPrm{},mRPrm{}; } mGObjTg;
 };
-struct fopAc_ac_c { u32 jntHit{}; } player;
+using cCcD_Obj=dCcD_GObjInf;
+struct fopAc_ac_c { u32 pad{},id=1,jntHit{}; s16 unused{},profile=0xbd; } player;
+static fopAc_ac_c* hitOwner=&player;
 bool fopAc_IsActor(fopAc_ac_c*){return true;}
 float PSVECSquareMag(cXyz* p){return p->x*p->x+p->y*p->y+p->z*p->z;}
 float std_sqrtf(float x){return std::sqrt(x);}
 struct dPa_followEcallBack {};
 struct daArrow_c {
     enum { TYPE_NORMAL,TYPE_FIRE,TYPE_ICE,TYPE_LIGHT };
-    Place current,old;
+    // Sweep reads the guest offsets for owner, current origin and capsule.
+    u32 unused{},mBsPcId{};
+    u8 beforeCurrent[0x314-8];
+    Place current;
+    u8 beforeCapsule[0x4b8-0x314-sizeof(Place)];
+    struct : dCcD_GObjInf {
+        u8 beforeGeometry[0x118-sizeof(dCcD_GObjInf)];
+        ArrowCapsuleGeometry mCps[1];
+        bool hit{};
+        bool ChkAtHit(){return hit;}
+    } mAtCps;
+    Place old;
     cXyz speed{0,0,200},mImpactPos,mHitJointOffset,mAtHitPos;
     csXyz shape_angle,mHitAngle,mBlurAngle;
     float speedF{};
     int mWaterEffect{},mInWaterTimer{},mParameters{},mHitShakeTimer{},mHitJointIndex{},actor_status{};
     int mArrowType{},mFlewFar{},mDraw{},mbLinkReflect{},mbHitActor{},mBounceGround{};
     s16 mSpinSpeedX{};
-    u32 mpAtHitActor{},mBsPcId{},mHitActorProcID{};
+    u32 mpAtHitActor{},mHitActorProcID{};
+    bool mDeleteRequest{};
     float mNearestHitDist{};
     Line mLinChk;
     J3DModel* mpModel{};
     Matrix mModelMtx;
     struct { int i=-1,d=0; u32 f=A_procMove; } mCurrProcFunc;
     struct { struct { struct { int get(){return 0;} } v; } mpEmitter; } mBlurFollowCb;
-    struct : dCcD_GObjInf {
-        ArrowCapsuleGeometry mCps[1];
-        bool hit{};
-        bool ChkAtHit(){return hit;}
-    } mAtCps;
     void setProc(u32 p){mCurrProcFunc.f=p;}
     void ShieldReflect(){speed.z=-speed.z;++world.reflect;}
     void createBlur(){++world.blur;}
@@ -162,6 +190,9 @@ struct daArrow_c {
     void _atHit(dCcD_GObjInf*,fopAc_ac_c*,dCcD_GObjInf*);
     BOOL procMove();
     BOOL procReturn();
+    BOOL procWater();
+    BOOL procStop_Actor();
+    void dispatch();
 } arrow;
 int l_arrowColor[4]{};
 void cM3dGCps_Set(ArrowCapsuleGeometry* c,cXyz* a,cXyz* b,float radius){
@@ -172,16 +203,18 @@ void cM3dGCps_Set(ArrowCapsuleGeometry* c,cXyz* a,cXyz* b,float radius){
 void dComIfG_Ccsp_Set(void*){assert(mode || t60::tick30());++world.reg;}
 void dCcMassS_Mng_Set(void*,int){assert(t60::tick30());++world.mass;}
 void set_model_mtx(void*){}
-void seStartCurrent(void*,int,int){++world.sounds;}
-void particle_setP1(int,cXyz*,csXyz* =nullptr){++world.particles;}
+void seStartCurrent(void*,int id,int){++world.sounds;world.soundId=id;}
+void particle_setP1(int id,cXyz* p,csXyz* =nullptr){++world.particles;world.particleId=id;world.particlePos=*p;}
 void dKy_arrowcol_chg_on(cXyz*,int){}
 void dPa_followEcallBack_end(void*){}
 void fopAcM_delete(void*){++world.deletes;}
-u32 fopAcM_GetID(void*){return 1;}
+u32 fopAcM_GetID(fopAc_ac_c* a){return a->id;}
+u32 fopAcM_GetID(daArrow_c* a){return a->mBsPcId;}
+bool fopAcM_SearchByID(u32 id){return id==player.id;}
 template<class... T> void fopAcM_create(T...){assert(false);}
 template<class... T> void fopAcM_createChild(T...){assert(false);}
 int fpcM_GetName(void*){return 0xA8;}
-fopAc_ac_c* ArrowAtHitActor(void*){return &player;}
+fopAc_ac_c* ArrowAtHitActor(void*){return hitOwner;}
 int ArrowSearchJointHit(u32 joint,cXyz* point,csXyz*,cXyz* offset,csXyz*){
     if (joint==9) return -3;
     assert(joint==10);
@@ -197,10 +230,10 @@ u32 self(cXyz* p){
     return ea(&temporary);
 }
 u32 self(void* p){return ea(p);}
-void fopAcM_getWaterY(cXyz*,float* y){*y=world.water;}
+BOOL fopAcM_getWaterY(const cXyz*,float* y){*y=world.water;return world.water!=-1e9f;}
 template<class T> int waterEffect(T* a,int wet){
     bool now=a->current.pos.y<=world.water;
-    if (now!=wet) ++world.splashes;
+    if (now!=wet) {++world.splashes;world.ripplePos=a->current.pos;}
     return now;
 }
 int daPy_lk_c_setItemWaterEffect(daArrow_c* a,int wet,int){return waterEffect(a,wet);}
@@ -272,16 +305,24 @@ int boomerang_setItemWaterEffect(daBoomerang_c* a,int wet,int){return waterEffec
 #include "d/actor/d_a_boomerang_hybrid.h"
 #include "flight.inc"
 
+struct ArrowPtmfView { s16 delta,index,high,mVtableOffset; };
+struct ArrowDispatchVtable { struct {u32 adjustment,mpFunction;} mEntries[0x8000]; };
+namespace gabi {
+void call_ptr(u32 proc,void* object) {
+    assert(object==&arrow);
+    if (proc==A_procMove) arrow.procMove();
+    else if (proc==A_procReturn) arrow.procReturn();
+    else if (proc==A_procWater) arrow.procWater();
+    else if (proc==A_procStop_Actor) arrow.procStop_Actor();
+    else assert(false);
+}
+}
+void daArrow_c::dispatch() {
+#include "dispatch.inc"
+}
 static void arrowStep() {
     arrow.old=arrow.current;
-    if (!t60c::procBegin(1,&arrow,t60c::procWord(arrow.mCurrProcFunc))) {
-        if (proc_is(&arrow,A_procStop_BG) && hybridArrow::follow(&arrow)) set_model_mtx(&arrow);
-        return;
-    }
-    if (arrow.mCurrProcFunc.f==A_procMove) arrow.procMove();
-    else if (arrow.mCurrProcFunc.f==A_procReturn) arrow.procReturn();
-    else assert(false);
-    t60c::procEnd(1,&arrow,t60c::procWord(arrow.mCurrProcFunc));
+    arrow.dispatch();
 }
 static void boomStep() {
     bm60::trailRestore(&boom);
@@ -291,6 +332,8 @@ static void boomStep() {
 static void reset() {
     static unsigned serial;
     world={};
+    tags.clear();
+    hitOwner=&player;
     arrow={};
     arrow.mBsPcId=++serial;
     boom={};
@@ -470,11 +513,33 @@ static void arrowFlight() {
         arrow.speed.y=-20;
         for (unsigned k : {1u,2u}) {
             phase(k);
+            const int prior=world.reg;
             arrowStep();
-            bool wet=water>=-10.f*k;
-            assert(world.splashes==wet && proc_is(&arrow,A_procWater)==wet);
-            assert(arrow.mInWaterTimer==int(wet));
-            assert(world.reg==int(water<-10)+int(k==2 && !wet));
+            const bool wet=water>=-10.f*k;
+            if (!wet) {
+                assert(!world.splashes && !proc_is(&arrow,A_procWater) && !arrow.mInWaterTimer);
+                assert(world.reg==int(k));
+                continue;
+            }
+            // A real clipped sweep can await a competing CC hit. Bound
+            // that wait by the first execute after closing Move.
+            // Clipping the tip at -8 gives (8.f/15)*150 = 80.00000763,
+            // one float above the exact crossing. Root interpolation gives 80.
+            const float z=-10*water;
+            const bool clipped=world.reg==prior+1 && world.end.y==water &&
+                std::abs(world.end.z-z)<=std::nextafter(z,INFINITY)-z;
+            const bool pending=clipped && proc_is(&arrow,A_procMove) && !world.splashes && !arrow.mInWaterTimer;
+            hybridCheck("arrow-water",pending || ((world.reg==prior || clipped) && world.splashes==1 &&
+                        proc_is(&arrow,A_procWater) && arrow.mInWaterTimer==1),
+                        "water=%g half=%u reg=%d tip y/z=%g/%g splashes=%d timer=%d",
+                        water,k,world.reg,world.end.y,world.end.z,world.splashes,arrow.mInWaterTimer);
+        }
+        if (water>=-20) {
+            phase(1); arrowStep();
+            hybridCheck("arrow-water",world.splashes==1 && proc_is(&arrow,A_procWater) &&
+                        arrow.mInWaterTimer==1 && !world.deletes,
+                        "water=%g after CC splashes=%d timer=%d deletes=%d",
+                        water,world.splashes,arrow.mInWaterTimer,world.deletes);
         }
     }
     for (float z : {-1.f,90.f,190.f,251.f}) {
@@ -555,22 +620,52 @@ static void arrowFlight() {
 }
 
 static void rebounds() {
-    reset();
-    world.wall=110;
-    world.stone=1;
-    phase(1); arrowStep();
-    phase(2); arrowStep();
-    assert(proc_is(&arrow,A_procMove) && arrow.current.pos.z==60);
-    assert(!world.sounds && !world.particles && world.reg==2 && world.end.z==110);
-    for (unsigned i=1;i<=12;++i) {
-        phase(1+(i-1)%2);
-        arrowStep();
-        const auto free=hybridReference::semiImplicitArc(0,20,-2,-100,.5*i);
-        assert(proc_is(&arrow,A_procReturn) && world.sounds==1 && world.particles==1 && world.reg==2);
-        assert(arrow.current.pos.y==free.position && arrow.speed.y==free.velocity);
-        assert(arrow.current.pos.z==60-10.f*i && world.blur==int(i/2));
-        assert(arrow.shape_angle.x==s16(i*0x1600));
-        if (!(i%2)) world.lines=0;
+    // The tip starts 50 ahead. Both stops finish CC at close. The first
+    // execute after that Move already owns half a tick of return motion.
+    for (float wall : {110.f,150.f,151.f,210.f,250.f,251.f}) {
+        reset();
+        world.wall=wall;
+        world.stone=1;
+        const float stop=wall-50;
+        for (int k : {1,2}) {
+            phase(k); arrowStep();
+            const float z=std::min(100.f*k,stop);
+            hybridCheck("arrow-rebound",proc_is(&arrow,A_procMove) && arrow.current.pos.z==z &&
+                        arrow.current.pos.y==0 && arrow.speed.z==200 && arrow.speed.y==0 &&
+                        !world.sounds && !world.particles && !world.deletes && world.reg==k &&
+                        world.mass==k/2 && world.end.z==z+50 && world.lines==(stop<=100?1:k),
+                        "wall=%g half=%d expected z=%g tip=%g got z=%g tip=%g sounds=%d",
+                        wall,k,z,z+50,arrow.current.pos.z,world.end.z,world.sounds);
+        }
+        if (stop>200) continue; // near miss at the closing tip
+        // Continue past the apex at t=9.5 so a missed interval also
+        // shows up in the direction change and the descending sweeps.
+        for (int i=1;i<=22;++i) {
+            phase(1+(i-1)%2);
+            world.lines=0;
+            if (!proc_is(&arrow,A_procStop_BG)) arrowStep();
+            // Stock response reverses 10% of 200 and adds its magnitude
+            // to vy. All half-tick samples are exact binary fractions.
+            const auto free=hybridReference::semiImplicitArc(0,20,-2,-100,.5*i);
+            const auto previous=hybridReference::semiImplicitArc(0,20,-2,-100,.5*(i-1));
+            const float z=stop-10*i;
+            hybridCheck("arrow-rebound",proc_is(&arrow,A_procReturn) && arrow.mParameters==3 &&
+                        arrow.current.pos.x==0 && arrow.current.pos.y==free.position && arrow.current.pos.z==z &&
+                        arrow.speed.x==0 && arrow.speed.y==free.velocity && arrow.speed.z==-20 &&
+                        arrow.shape_angle.x==s16(i*0x1600) && world.lines==1 &&
+                        world.from[0].z==z+10 && world.to[0].z==z-5 && world.from[0].y==previous.position &&
+                        world.to[0].y==free.position+.25*free.velocity,
+                        "wall=%g return half=%d expected y/z/vy=%g/%g/%g got %g/%g/%g spin=%d sweeps=%d",
+                        wall,i,free.position,z,free.velocity,arrow.current.pos.y,arrow.current.pos.z,
+                        arrow.speed.y,arrow.shape_angle.x,world.lines);
+            hybridCheck("arrow-rebound",world.sounds==1 && world.soundId==0x287A && world.particles==1 &&
+                        world.particleId==0xC && world.particlePos.z==wall && !world.particlePos.y &&
+                        !world.particlePos.x && arrow.mImpactPos.z==wall &&
+                        world.reg==2 && world.mass==1 && !world.reflect && !world.deletes &&
+                        !world.splashes && world.blur==i/2,
+                        "wall=%g return half=%d sounds=%d particles=%d at z=%g reg=%d blur=%d expected blur=%d",
+                        wall,i,world.sounds,world.particles,world.particlePos.z,world.reg,world.blur,i/2);
+        }
     }
     reset();
     arrow.setProc(A_procReturn);
@@ -666,6 +761,8 @@ static void boomerangFlight() {
     }
 }
 
+#include "hybrid_arrow_water.h"
+
 int main(){
     base=(unsigned char*)(uintptr_t(&model)-0x100000);
     l_sinCosTable.mValues[0][1]=1;
@@ -685,5 +782,8 @@ int main(){
         }
         assert(arrow.current.pos.z==200 && boom.current.pos.z==100 && world.aim==1);
     }
-    std::puts("Projectile flight, terrain, impact and registration tests passed");
+    arrowWater();
+    arrowWaterWalls();
+    jointBeforeStone();
+    return hybridResults();
 }

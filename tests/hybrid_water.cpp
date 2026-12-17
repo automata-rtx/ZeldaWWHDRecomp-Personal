@@ -5,6 +5,8 @@
 #include "d/actor/d_a_obj_tide.h"
 #include "d/actor/d_a_obj_tide_t60.h"
 #include "d/actor/fork_surface.h"
+#include "d/t60conv.h"
+#include "hybrid_checks.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -95,18 +97,75 @@ enum {frontGuard,backGuard,leftGuard,rightGuard};
 #define cXyz_mi subtract
 #define cXyz_abs length
 #define cM_atan2s(y,x) s16(std::atan2(double(y),double(x))/angleUnit)
-#define cM_ssin sine
 #define cM_rndF(x) (++draws,(x)*.5f)
 #define daSea_ChkArea(x,z) inSea
 #define daSea_calcWave height
 #define dComIfGp_getLinkPlayer() ((fopAc_ac_c*)nullptr)
 #define cLib_addCalc motion::cLib_addCalc
+
+// Normal sail, raised mast, constant light tailwind and a clear channel.
+// The actor, timer, steering, speed chases and motion use the same guest hull.
+static Ship60Carry s_ship60Turn;
+static Ship60Start s_ship60MovePitch;
+static s32 s_ship60TurnAmount;
+u32 g_ship60TillerWholeStep;
+static unsigned& ship_exec_counter=ship_counter;
+static float t60Pos0X,t60Pos0Z;
+static struct {float dx,dz;unsigned stamp;bool valid;} s_ship60FwdPred;
+BOOL daShip_c::checkFrontObstacle(){return false;}
+BOOL daShip_c::checkNextMode(int){return false;}
+void daShip_c::setControllAngle(s16 a){mControllAngle=a;}
+void daShip_c::setSailAngle(){}
+void daShip_c::setPartOnAnime(u8){}
+u32 daShip_c::seStart(u32,cXyz*){return 0;}
+void hd_seStartByName(u32){}
+void dKyw_tact_wind_set(s16,s16){CHECK(false);}
+cXyz* dKyw_get_wind_vec(){return hullPoint(4,0,0,1);}
+be<float>* dKyw_get_wind_power(){
+    auto* power=gabi::at<be<float>>(0x10031060);
+    *power=.1f;
+    return power;
+}
+extern "C" float wwhd_fork_sail_wind(unsigned,float value,bool){return value;}
+#define cLib_addCalcAngleS turnChase
+#define divideSignedPPC(a,b) ((a)/(b))
+#define cM_ssin(a) float(std::sin((s16(a)&~7)*angleUnit))
+#define cM_scos(a) float(std::cos((s16(a)&~7)*angleUnit))
+#define dComIfGp_ea() 0x10080000u
+#define ship_isLinkPlayer0() true
+#define CPad_R_LOCK_TRIGGER(pad) false
+#define ship60_frameEndFrame(...) 20.f
+#define ship60_passEnd(...) false
+#define ship60_endRate(...) 1.f
+#define PORT_SHIP(site,a,x) (x)
+#define fopAcM_posMove(a,p) motion::fopAcM_posMoveRegister(gabi::ea(a),gabi::ea(p))
+#define fopAcM_posMoveF(a,p) motion::fopAcM_posMoveFRegister(gabi::ea(a),gabi::ea(p))
+#include "steering.inc"
+#undef cLib_addCalcAngleS
+#undef cM_ssin
 #define cLib_addCalcAngleS(p,...) (*(p)=ship60_waveDamp(*(p)))
+#define cM_ssin sine
 #define Local Scratch
 #include "hull.inc"
 #undef Local
-#undef cLib_addCalc
 static Hull* hull=gabi::at<Hull>(0x10000000);
+#undef cM_ssin
+#define cM_ssin(a) float(std::sin((s16(a)&~7)*angleUnit))
+#include "water_move.inc"
+#undef cLib_addCalc
+#undef cLib_addCalcAngleS
+#undef cM_ssin
+#undef cM_scos
+#undef dComIfGp_ea
+#undef divideSignedPPC
+#undef ship_isLinkPlayer0
+#undef CPad_R_LOCK_TRIGGER
+#undef ship60_frameEndFrame
+#undef ship60_passEnd
+#undef ship60_endRate
+#undef PORT_SHIP
+#undef fopAcM_posMove
+#undef fopAcM_posMoveF
 
 using Tide=daObjTide::Act_c;
 static auto& tideTemporaryMatrix=*gabi::at<Mtx34>(0x10020100);
@@ -476,6 +535,108 @@ static void crossing(int phase) {
         CHECK(!samples);
     }
 }
+// A level descent reaches the sea after exactly one native interval.
+// Run the native procedure too, to check the analytic reference. Phase
+// denotes the landing sample (0 opening, 1 closing), not the first turn.
+static void landingTurn(int n,int phase,int side){
+    resetShip();
+    motion::sincosTable.sin=0;
+    motion::sincosTable.cos=1;
+    hull->mCurMode=MODE_STEER_MOVE_e;
+    hull->mPart=PART_STEER_e;
+    hull->mBodyAnmFileIdx=dRes_INDEX_SHIP_BCK_FN_MAST_ON2_e;
+    hull->mTargetSpeed=10000;
+    hull->onStateFlg(daSFLG_FLY_e|daSFLG_SAIL_ON_e);
+    // Enter on the descending leg with residual Swift boost and the
+    // ordinary sail selected. No wind or input changes during recovery.
+    hull->speedF=hull->mFwdVel=120;
+    hull->current.pos.y=10;
+    hull->speed.y=-7.5f;
+    hull->mStickMAng=16384*side;
+    hull->mStickMVal=std::abs(side);
+    hull->mTillerAngle=-8192*side;
+    auto advance=[&](int sample){
+        step(sample+phase,n==2,n);
+        hull->timers();
+        hull->procSteerMove();
+        hull->mWaveAngleX=0; // isolate horizontal travel from random pitch
+        hull->move();
+        hull->contact();
+    };
+    for(int i=1;i<=n;i++){
+        advance(i);
+        const float t=float(i)/n;
+        const float y=10-7.5f*t-1.25f*t*(t+1);
+        const bool landed=y<=0;
+        const bool splash=hull->impact();
+        hybridCheck("landing-turn",hull->current.pos.y==y && hull->mWaterY==0 &&
+            hull->current.pos.x==0 && hull->current.pos.z==120*t && hull->shape_angle.y==0 &&
+            bool(hull->checkStateFlg(daSFLG_FLY_e))==!landed && splash==landed &&
+            hull->speedF==(landed?102:120) && hull->mLandTimer==(landed?30:0),
+            "n=%d phase=%d side=%d approach t=%g y=%g expected=%g speed=%g timer=%d",
+            n,phase,side,t,float(hull->current.pos.y),y,float(hull->speedF),int(hull->mLandTimer));
+    }
+    // The .85 impulse leaves 102. Wind target stays between 0 and 11,
+    // so the full 2-unit deceleration applies throughout. At native rate
+    // the timer decrements BEFORE steering, which precedes deceleration.
+    // Its integer readout still spends only completed intervals at 60 Hz.
+    float x=0,z=120;
+    int yaw=0;
+    // Keep the first divergence of each quantity even if the other one
+    // drifts earlier. Check every sample, including after timer expiry.
+    int badYaw=0,badXZ=0,badVelocity=0,firstYaw=0,firstXZ=0,gotYaw=0,wantYaw=0;
+    float gotX=0,gotZ=0,wantX=0,wantZ=0;
+    for(int tick=1;tick<=34;++tick){
+        const float v0=102-2*(tick-1),v1=v0-2;
+        const float base=std::clamp(4.f-3.f*(v0/100.f),.1f,3.6f);
+        const int remaining=std::clamp(30-tick,0,15);
+        const float rate=remaining==15 ? 3.6f : base+(3.6f-base)*remaining/15.f;
+        const int delta=side*int(128*rate);
+        const double a0=std::floor(yaw/8.)*(8*angleUnit);
+        const double a1=std::floor((yaw+delta)/8.)*(8*angleUnit);
+        const float vx=v1*float(std::sin(a1)),vz=v1*float(std::cos(a1));
+        const float ux=v0*float(std::sin(a0)),uz=v0*float(std::cos(a0));
+        for(int i=1;i<=n;i++){
+            const int sample=(tick-1)*n+i;
+            advance(n+sample);
+            const int timer=std::max(0,30-sample/n);
+            const int heading=yaw+delta*i/n;
+            // Velocity-first motion at t=1/2 is u/8 + 3v/8. Round
+            // components and the final add at the native binary32 precision.
+            const float px=x+(i==n?vx:.125f*ux+.375f*vx);
+            const float pz=z+(i==n?vz:.125f*uz+.375f*vz);
+            const bool splash=hull->impact();
+            hybridCheck("landing-turn",hull->mLandTimer==timer && hull->speedF==v0-2*i/n &&
+                !hull->checkStateFlg(daSFLG_FLY_e) && !splash,
+                "n=%d phase=%d side=%d t=%g timer=%d expected=%d speed=%g expected=%g splash=%d",
+                n,phase,side,double(sample)/n,int(hull->mLandTimer),timer,float(hull->speedF),v0-2*i/n,splash);
+            if(i==n && (hull->speed.x!=vx || hull->speed.z!=vz)) ++badVelocity;
+            if(hull->shape_angle.y!=heading || hull->current.angle.y!=heading){
+                if(++badYaw==1){
+                    firstYaw=sample;
+                    gotYaw=hull->shape_angle.y!=heading ? hull->shape_angle.y : hull->current.angle.y;
+                    wantYaw=heading;
+                }
+            }
+            if(hull->current.pos.x!=px || hull->current.pos.z!=pz){
+                if(++badXZ==1){
+                    firstXZ=sample;
+                    gotX=hull->current.pos.x; gotZ=hull->current.pos.z;
+                    wantX=px; wantZ=pz;
+                }
+            }
+        }
+        yaw+=delta;
+        x+=vx; z+=vz;
+    }
+    hybridCheck("landing-turn",!badYaw && !badXZ && !badVelocity,
+        "n=%d phase=%d side=%d yaw misses=%d first t=%g got=%d expected=%d "
+        "XZ misses=%d first t=%g got=(%.9g,%.9g) expected=(%.9g,%.9g) "
+        "velocity misses=%d t=34 errors yaw=%d XZ=(%.9g,%.9g)",
+        n,phase,side,badYaw,double(firstYaw)/n,gotYaw,wantYaw,
+        badXZ,double(firstXZ)/n,gotX,gotZ,wantX,wantZ,badVelocity,
+        int(hull->shape_angle.y)-yaw,hull->current.pos.x-x,hull->current.pos.z-z);
+}
 int main(){
     void* base=gabi::at<void>(0x10000000);
     CHECK(VirtualAlloc(base,0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==base);
@@ -483,5 +644,10 @@ int main(){
     controls();
     for(float speed : {0.f,80.f,125.f}) bobbing(speed);
     for (int phase : {0,1}) { jump(phase); contacts(phase); crossing(phase); }
-    std::printf("Hybrid water checks passed. Max bob |dy| %.9g |dv| %.9g\n",maxY,maxV);
+    std::printf("Max bob |dy| %.9g |dv| %.9g\n",maxY,maxV);
+    for(int side:{0,1,-1}){
+        landingTurn(1,0,side);
+        for(int phase:{0,1}) landingTurn(2,phase,side);
+    }
+    return hybridResults();
 }

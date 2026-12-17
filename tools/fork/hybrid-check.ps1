@@ -40,17 +40,17 @@ try {
     if ($LASTEXITCODE) { throw 'Failure in hybrid_world' }
     Write-Output 'PASS hybrid_world'
     $failed = @()
-    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact','hybrid_blade',
-            'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks','hybrid_rope_lifts',
-            'hybrid_projectile_actors','hybrid_projectile_flight','hybrid_puzzles','hybrid_environment',
+    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
+            'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks',
+            'hybrid_projectile_actors','hybrid_puzzles','hybrid_environment',
             'hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops',
-            'hybrid_keese','hybrid_stalfos','hybrid_st_parts','hybrid_battle','hybrid_vegetation','hybrid_plants',
+            'hybrid_keese','hybrid_stalfos','hybrid_battle',
             'hybrid_npc_walk','hybrid_npc_steering','hybrid_companions',
-            'hybrid_world_input','hybrid_walk_input','hybrid_cut_input','hybrid_follow','hybrid_sailing','hybrid_water') {
+            'hybrid_world_input','hybrid_follow') {
         try {
             $options = @{}
-            if ($name -in 'hybrid_pickup_audio','hybrid_walk_input') { $options.Python = $Python }
-            if ($name -in 'hybrid_battle','hybrid_walk_input','hybrid_cut_input','hybrid_follow') { $options.NegativeControls = $true }
+            if ($name -eq 'hybrid_pickup_audio') { $options.Python = $Python }
+            if ($name -in 'hybrid_battle','hybrid_follow') { $options.NegativeControls = $true }
             & "./tests/$name.ps1" -Compiler $Compiler @options
             if ($LASTEXITCODE) { throw "Exit $LASTEXITCODE" }
         } catch {
@@ -89,7 +89,13 @@ try {
     )
     $filter = '^(' + ($groups -join '|') + ')$'
     & $CTest --test-dir build/rel -R $filter --no-tests=error --output-on-failure
-    if ($LASTEXITCODE) { throw 'Runtime tests failed' }
+    if ($LASTEXITCODE) { $failed += 'runtime' }
+    try {
+        & ./tools/fork/hybrid-regressions.ps1 -Compiler $Compiler -Python $Python
+    } catch {
+        $failed += 'hybrid-regressions'
+        Write-Warning $_.Exception.Message
+    }
     if ($failed.Count) { Write-Warning "Hybrid fixture failures - $($failed -join ', ')" }
     if ($incomplete.Count) { Write-Warning ($incomplete -join ', ') }
     if ($failed.Count -or $incomplete.Count) { throw 'Hybrid checks did not establish acceptance' }

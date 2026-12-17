@@ -9,6 +9,8 @@
 #include "d/actor/d_a_player_athold_t60.h"
 #include "d/actor/d_a_player_t60.h"
 #include "j3d_animation_t60.h"
+#include "d/d_s_play_t60.h"
+#include "hybrid_checks.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -21,6 +23,7 @@
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 u32 wwhd_fork_hit_stop_steps;
+int wwhd_t60_scene_first = 1;
 static unsigned mode = 1;
 static std::unordered_map<u32,u32> latches;
 extern "C" void ppc_trap(Cpu*,u32) { std::abort(); }
@@ -38,7 +41,7 @@ static void require(bool ok, std::string_view name, int line) {
 }
 #define CHECK(test,name) require((test),name,__LINE__)
 
-struct Playback : J3DFrameCtrl { void update(); };
+struct Playback : J3DFrameCtrl { void update(); s32 checkPass(float); };
 constexpr float l_frameEpsilon = .001f, zeroValueHD = 0;
 static double J3DFrameCtrl_fmod(double a,double b) { return std::fmod(a,b); }
 static void Player01_updateFrameCtrl(J3DFrameCtrl* fc) { static_cast<Playback*>(fc)->update(); }
@@ -76,9 +79,11 @@ namespace gabi { static void cutDispatch(u32 obj) { CHECK(obj==gabi::ea(p),"disp
 #define lk_anmSetFrame(a,...) ((void)(a))
 #define cLib_addCalcAngleS(...) ((void)0)
 // Legacy projections are adversarial. No live recovery may use either.
-#define lkT60_endRate(fc) 0.f
-#define lkT60_cutEndFrame(fc) 100.f
-#define lkT60_pass(fc,f) ((fc)->getFrame() == (f))
+// A genuine one-step frame uses the unprojected controller and J3D checkPass.
+// Keep the adversarial projections for the existing bypass controls.
+#define lkT60_endRate(fc) (t60::steps()==1 ? (fc)->getRate() : 0.f)
+#define lkT60_cutEndFrame(fc) (t60::steps()==1 ? (fc)->getFrame() : 100.f)
+#define lkT60_pass(fc,f) (t60::steps()==1 ? static_cast<Playback*>(fc)->checkPass(f) : (fc)->getFrame() == (f))
 BOOL daPy_lk_c::checkEquipAnime() { return equip; }
 BOOL daPy_lk_c::procCutTurnCharge_init() { ++charges; return commonProcInit(0x58); }
 BOOL daPy_lk_c::procCutTurn_init(BOOL) { ++spins; return commonProcInit(0x55); }
@@ -123,6 +128,17 @@ BOOL Link08_checkNextMode(daPy_lk_c* a,s32 noStick) {
     ++forced;
     return a->commonProcInit(4);
 }
+struct PauseTimers { be<s8> pauseTimer, nextPauseTimer; };
+static auto& l_timers = *gabi::at<PauseTimers>(kT60PauseTimer);
+static s8 dScnPly_cLib_calcTimer_s8(u32 addr) {
+    auto& timer = *gabi::at<be<s8>>(addr);
+    if (timer) timer = timer - 1;
+    return timer;
+}
+void LinkMotionApi::addVector(cXyz* a,cXyz* b,cXyz* out) {
+    out->z = a->z + b->z; // straight ahead on level ground
+}
+#define PORT_LINK_MOVE(v) (v)
 #include "cut.inc"
 
 static void dispatch() {
@@ -359,6 +375,75 @@ static void boundary(int phase) {
     }
 }
 
+static void thrustThaw(int entry, int request, int duration) {
+    begin(entry,cuts[1]);
+    p->procCutF_init(0);
+    const unsigned start = fork60::hit_clock::stamp();
+    int elapsed = 0, physical = 0, frozen = 0, full = 0;
+    bool world = true;
+    double distance = 0;
+    float speed = 0;
+    // Count gameplay in half ticks from init. A pause request in either
+    // half leaves the contact frame intact. The next scene returns early,
+    // withholding world60 for the following frame, including the thaw.
+    for (int frame=0; frame<9+duration; ++frame) {
+        const int n = world ? 2 : 1;
+        for (int k=frame ? 1 : entry+1; k<=n; ++k) {
+            ++physical;
+            wwhd_t60_steps=n;
+            wwhd_t60_stepk=k;
+            wwhd_t60_first=k==1;
+            wwhd_t60_tick30=k==n;
+            wwhd_t60_dt=1;
+            if (t60_frame_work_step()) {
+                gabi::store<u32>(0x101ff558,t60_step_counter());
+                world = calcPauseTimer()==0;
+            }
+            t60_set_dt(t60_step_dt());
+            const bool paused = t60_frame_isPause([] { return int(l_timers.pauseTimer); });
+            const bool stop = frame>=3 && frame<3+duration;
+            hybridCheck("thrust-thaw",paused==stop && n==(frame>=4 && frame<=3+duration ? 1 : 2),
+                        "entry=%d request=%d stop=%d frame=%d k=%d paused=%d steps=%d",
+                        entry,request,duration,frame,k,paused,n);
+            if (paused) ++frozen;
+            else if (frame || k!=entry+1) {
+                full += n==1;
+                play(false,false);
+                p->posMoveFromFootPos();
+            }
+            if (!stop && (frame || k!=entry+1)) {
+                // Original forward kick at 5.2 (lookahead crosses 6), then
+                // one capped decay BEFORE each full tick of travel. A full
+                // play straddling an impulse owes one share of each speed.
+                for (int i=0; i<(duration && frame==3+duration ? 2 : 1); ++i) {
+                    if (!elapsed) speed=8;
+                    if (!(elapsed++ & 1))
+                        speed=std::max(0.f,speed-std::clamp(speed*.7f,.5f,.95f));
+                    distance+=speed*.5;
+                }
+            }
+            const float z=p->current.pos.z;
+            // Same float impulses, exact half shares. Existing uninterrupted
+            // traces measured up to 3.309e-6 accumulation error (one ulp at 32).
+            hybridCheck("thrust-thaw",p->mNormalSpeed==speed && std::abs(z-distance)<=0x1p-18 &&
+                        std::abs(p->mFrameCtrlUnder[0].getFrame()-(80+elapsed*12)/20.f)<=0x1p-16f &&
+                        p->mCurProc==0x42 && sounds==int(elapsed>=2),
+                        "entry=%d request=%d stop=%d dt=%g half=%d speed=%g/%g z=%.9g/%.9g anim=%g sounds=%d",
+                        entry,request,duration,t60::dt(),elapsed,float(p->mNormalSpeed),speed,z,distance,
+                        p->mFrameCtrlUnder[0].getFrame(),sounds);
+            if (frame==2 && k==request && duration) {
+                hybridCheck("thrust-thaw",(p->mResetFlg0&2)!=0,"inactive thrust at pause request");
+                l_timers.nextPauseTimer=duration;
+                t60_next_pause_mark_set();
+            }
+            finishPhysicalStep();
+        }
+    }
+    hybridCheck("thrust-thaw",full==int(duration!=0) && frozen==(duration ? duration+1 : 0) &&
+                fork60::hit_clock::stamp()-start==unsigned(physical-frozen) && bodies==physical-frozen-1,
+                "entry=%d request=%d stop=%d full=%d frozen=%d bodies=%d",entry,request,duration,full,frozen,bodies);
+}
+
 int main(int argc,char** argv) {
     if (argc>1) fault=argv[1];
     CHECK(VirtualAlloc(p,0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==p,"guest");
@@ -374,6 +459,9 @@ int main(int argc,char** argv) {
         chain(phase);
         boundary(phase);
     }
-    std::printf("PASS Hybrid cut input. Max frame error %.9g, travel error %.9g\n",
+    std::printf("Hybrid cut input. Max frame error %.9g, travel error %.9g\n",
                 maxFrameError,maxTravelError);
+    for (int entry : {0,1}) for (int request : {1,2}) for (int duration : {0,1,4})
+        thrustThaw(entry,request,duration);
+    return hybridResults();
 }

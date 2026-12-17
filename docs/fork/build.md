@@ -33,9 +33,11 @@ to populate `data/decomp-src` from Git and verify its digest without a download.
 Push that commit before publishing the updated parent pointer.
 
 For **local testing with uncommitted game code**, close the game and use the
-existing development install. From Git Bash at the repository root, run
+existing development install. Packaging needs Ninja on the calling shell's
+path. From Git Bash at the repository root, run
 
 ```bash
+export PATH="$(cygpath -u "${WWHD_TC:-F:/DevelopmentProjects/wwhd-toolchain}/venv/Scripts"):$PATH"
 test -f "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}/data/install.json" &&
 bash tools/fork/build-windows.sh runtime &&
 bash tools/fork/build-windows.sh decomp &&

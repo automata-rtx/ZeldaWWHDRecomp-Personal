@@ -12,7 +12,8 @@ try {
         Set-Content "$out/pickup.inc"
     $grass=Get-Content "$src/d/d_grass.cpp" -Raw
     & {
-        foreach ($name in 'dGrass_data_c::WorkAt','dGrass_data_c::hitCheck','dGrass_packet_c::calc','dGrass_packet_c::newAnm') {
+        foreach ($name in 'dGrass_data_c::WorkAt','dGrass_data_c::hitCheck','dGrass_packet_c::calc','dGrass_packet_c::newAnm',
+                 'dGrass_room_c::newData','dGrass_packet_c::setData','dGrass_packet_c::update') {
             $found=[regex]::Matches($grass,"(?ms)^(?:void|s32) GrassHD::$name\([^;{]*\) \{.*?^\}")
             if ($found.Count -ne 1) { throw "Cannot isolate $name" }
             $found[0].Value

@@ -16,9 +16,16 @@ try {
         }
     }
     & {
-        Export-FlightProcedures 'arrow' 'at_cps_set','proc_is','rebound','daArrow_c::_atHit','daArrow_c::check_water_in','daArrow_c::procMove','daArrow_c::procReturn'
+        Export-FlightProcedures 'arrow' 'at_cps_set','proc_is','rebound','daArrow_c::_atHit','daArrow_c::check_water_in','daArrow_c::procMove','daArrow_c::procReturn','daArrow_c::procWater','daArrow_c::procStop_Actor'
         Export-FlightProcedures 'boomerang' 'daBoomerang_c::resetLockActor','daBoomerang_c::checkBgHit','daBoomerang_c::procMove'
     } | Set-Content "$out/flight.inc" -Encoding utf8
+    # Keep the actual procedure latch and dispatch between the light and
+    # attention updates. Only the guest function pointer call is simulated.
+    $execute=Export-FlightProcedures 'arrow' 'daArrow_c::_execute'
+    $dispatch=[regex]::Matches($execute,'(?ms)^    setLightEffect\(\);(.*?)^    u32 cx =')
+    if ($dispatch.Count -ne 1) { throw 'Cannot isolate arrow procedure dispatch' }
+    $dispatch[0].Groups[1].Value | Set-Content "$out/dispatch.inc" -Encoding utf8
+    Export-FlightProcedures 'swattack' 'daSwAt_c::_execute' | Set-Content "$out/switch.inc" -Encoding utf8
     $flags=@('-std=c++20','-ffp-contract=off','-DGABI_GAME_BUILD=1','-DGABI_T60=1',
              '-isystem',"$src/include",'-isystem','decomp/tools/verify/include','-isystem','runtime/include')
     # Probe the host-side caches separately. The unglued actor translation
@@ -33,8 +40,9 @@ try {
     if ($LASTEXITCODE) { throw 'Projectile syntax check failed' }
     & $Compiler @flags -Wall -Wextra -Werror -static "-I$out" tests/hybrid_projectile_flight.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Flight compilation failed' }
+    $PSNativeCommandUseErrorActionPreference=$false
     & "./$out/check.exe"
-    if ($LASTEXITCODE) { throw 'Flight tests failed' }
+    $flightExit=$LASTEXITCODE
     $source=Get-Content $server -Raw
     & {
         foreach ($name in 'Set','ClrAtHitInf','ClrTgHitInf','ChkNoHitAtTg','SetAtTgCommonHitInf','ChkAtTg') {
@@ -46,5 +54,6 @@ try {
     & $Compiler @flags -O2 -static "-I$out" tests/hybrid_projectile_server.cpp -o "$out/server.exe"
     if ($LASTEXITCODE) { throw 'Projectile server compilation failed' }
     & "./$out/server.exe"
-    if ($LASTEXITCODE) { throw 'Projectile server checks failed' }
+    $serverExit=$LASTEXITCODE
+    if ($flightExit -or $serverExit) { throw "Projectile checks failed (flight=$flightExit, server=$serverExit)" }
 } finally { Pop-Location }

@@ -7,6 +7,20 @@
 #include "d/actor/d_a_player_movecos_t60.h"
 #include "d/actor/d_a_player_terrain_hybrid.h"
 #include "d/actor/d_a_player_walk_hybrid.h"
+#ifndef WALK_DRIVER
+#include "d/actor/d_a_player_main_02.h"
+#include "d/actor/d_a_player_main_04_item.h"
+#include "d/actor/d_a_player_main_05.h"
+#include "d/actor/d_a_player_stepdown_t60.h"
+#include "d/actor/d_a_player_moveinit_t60.h"
+#include "d/actor/d_a_player_atnentry_t60.h"
+#include "d/actor/d_a_player_athold_t60.h"
+#include "d/actor/d_a_player_bghit_t60.h"
+#include "d/actor/d_a_player_cut_hybrid.h"
+#include "hybrid_checks.h"
+#include "hybrid_reference.h"
+#include <unordered_map>
+#endif
 #include <cassert>
 #include <algorithm>
 #include <cmath>
@@ -22,10 +36,10 @@ static constexpr double unit = 6.283185307179586 / 65536;
 #define dComIfGp_event_runCheck() false
 #define EXPORT extern "C" __attribute__((visibility("default")))
 EXPORT void runBody(daPy_lk_c*,bool);
+static constexpr float zeroValueHD = 0;
 
 #ifdef WALK_DRIVER
 static bool blend;
-static constexpr float zeroValueHD = 0;
 #define cLib_addCalcAngleS nativeTurn
 #define cLib_distanceAngleS(a,b) std::abs((int)(s16)((a)-(b)))
 #define lk_checkAttentionLock(p) false
@@ -63,12 +77,15 @@ float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 static unsigned mode = 1;
 EXPORT unsigned wwhd_fork_hybrid() { return mode; }
-EXPORT int wwhd_t60_latch_pending(u32,u32) { return 0; }
+static std::unordered_map<u32,u32> latches;
+EXPORT void wwhd_t60_latch_set(u32 key,u32 value) { latches[key] = value; }
+EXPORT int wwhd_t60_latch_pending(u32 key,u32 value) {
+    return latches.contains(key) && latches.at(key) == value;
+}
 EXPORT void ppc_trap(Cpu*, uint32_t) { std::abort(); }
-static const daPy_lk_c* s_forkHopPlayer;
-static u32 s_forkHopStep;
 static double toe;
 BOOL daPy_lk_c::checkHeavyStateOn() { return false; }
+u32 daPy_lk_c::getSlidePolygon() { return 0; }
 #define PORT_LINK_MOVE(p) (p)
 #endif
 #include "walk.inc"
@@ -77,12 +94,14 @@ BOOL daPy_lk_c::checkHeavyStateOn() { return false; }
 static auto* p = gabi::at<daPy_lk_c>(0x10000000);
 static std::string_view fault;
 static double worst;
+static bool walkFailed;
 static void check(double got, double expected, double tolerance, const char* field) {
     const double error = std::abs(got-expected);
     if (!(error <= tolerance)) {
         std::fprintf(stderr,"%s step %u %s %.10g expected %.10g\n",fault.empty()?"walk":fault.data(),
                      t60_step_counter(),field,got,expected);
-        std::exit(fault.empty()?1:3);
+        if (!fault.empty()) std::exit(3);
+        walkFailed = true;
     }
     worst = std::max(worst,error);
 }
@@ -102,13 +121,17 @@ static void start(float speed, s16 yaw=0) {
     toe = 0;
     lkT60_posAddReset();
 }
-static void step(int k,float stick,s16 target,bool feet=false,bool held=false) {
+static void tick(int k) {
     ++wwhd_t60_step_counter;
     wwhd_t60_steps = 2;
     wwhd_t60_stepk = k+1;
     wwhd_t60_first = !k;
     wwhd_t60_tick30 = k;
     wwhd_t60_dt = .5f;
+    if (!k) gabi::store<u32>(0x101ff558,t60_step_counter());
+}
+static void step(int k,float stick,s16 target,bool feet=false,bool held=false) {
+    tick(k);
     p->mStickDistance = stick;
     p->mMoveTargetAngleY = target;
     if (!held) runBody(p,feet);
@@ -214,9 +237,13 @@ static void changes() {
     step(0,0,0,false,true);
     check(p->current.pos.y,16,0,"jump");
 }
+#include "hybrid_hop.h"
+
 __attribute__((visibility("default"))) int main(int argc,char** argv) {
     if (argc>1) fault = argv[1];
     assert(VirtualAlloc(p,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==p);
+    void* counters = gabi::at<u8>(0x101f0000);
+    assert(VirtualAlloc(counters,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==counters);
     start(0);
     step(0,1,0);
     check(p->current.pos.z,1.3125,0,"entry");
@@ -231,6 +258,13 @@ __attribute__((visibility("default"))) int main(int argc,char** argv) {
     check(p->mNormalSpeed,11.5,0,"legacy");
     step(1,0,0);
     check(p->mNormalSpeed,11.5,0,"legacy hold");
-    std::printf("Walk checks passed. Max error %.9g\n",worst);
+    std::printf("Walk max error %.9g\n",worst);
+    mode=1;
+    hopChecks();
+    if (walkFailed) {
+        hybridResults();
+        return 1;
+    }
+    return hybridResults();
 }
 #endif

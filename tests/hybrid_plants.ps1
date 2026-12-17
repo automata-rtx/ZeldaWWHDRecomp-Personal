@@ -11,7 +11,8 @@ try {
         foreach ($name in 'dFlower_data_c::WorkCo','dFlower_data_c::WorkAt_NoCutAnim',
                  'dFlower_data_c::WorkAt','flower60_addCalcAngleS','flower60_chaseAngleS',
                  'flower60_recover_between','dFlower_data_c::hitCheck','dFlower_packet_c::calc',
-                 'dFlower_packet_c::newAnm','dFlower_packet_c::update') {
+                 'dFlower_packet_c::newAnm','dFlower_packet_c::update',
+                 'dFlower_room_c::newData','dFlower_packet_c::setData') {
             $found=[regex]::Matches($flower,"(?ms)^(?:static )?(?:void|s32) $name\([^;{]*\) \{.*?^\}")
             if ($found.Count -ne 1) { throw "Cannot isolate $name" }
             $found[0].Value
@@ -29,7 +30,7 @@ try {
     & $Compiler @flags -Wall -Wextra -Werror -Wno-unused-parameter -static "-I$out" tests/hybrid_plants.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Flower compilation failed' }
     & "./$out/check.exe"
-    if ($LASTEXITCODE) { throw "Flower checks failed $LASTEXITCODE" }
+    $flowerResult = $LASTEXITCODE
     function Export-PlantFunctions($Source,$Names) {
         foreach ($name in $Names) {
             $matchesFound=[regex]::Matches($Source,"(?ms)^(?:static )?(?:void|s32|bool) $name\([^;{]*\) \{.*?^\}")
@@ -59,4 +60,5 @@ try {
         & "./$out/$type.exe"
         if ($LASTEXITCODE) { throw "$type checks failed $LASTEXITCODE" }
     }
+    if ($flowerResult) { throw "Flower checks failed $flowerResult" }
 } finally { Pop-Location }

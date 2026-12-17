@@ -38,8 +38,7 @@ function Export-WaterBody($unit,$name) {
     foreach ($fn in 'getMaxWaterY','setWaveAngle','getWaterY') { Export-WaterBody ship "daShip_c::$fn" }
     Export-WaterBody ship ship60_setYPosStep
     Export-WaterBody ship daShip_c::setYPos
-    Export-WaterSource ship_exec '^struct ShipWaterTimer \{.*?^static ShipWaterTimer shipWaterTimer;'
-    'struct Hull : daShip_c { void timers() {'
+    'struct Hull : daShip_c { void move(); void timers() {'
     Export-WaterSource ship_exec '^    if \(ship60_first\(\)\) \{\s+offStateFlg\(daSFLG_JUMP_e.*?^    const bool waterStep = .*?mLandTimer--;\s+\}'
     '} void contact() {'
     Export-WaterSource ship_exec '^    const bool waterStep = [^;]*;'
@@ -49,6 +48,25 @@ function Export-WaterBody($unit,$name) {
     Export-WaterSource ship '^            if \(checkStateFlg\(daSFLG_FLY_e \| daSFLG_LAND_e\).*?\{'
     'return true; } } } return false; } };'
 } | Set-Content "$out/hull.inc"
+& {
+    # Hybrid's tiller uses the native integer chase under Ship60Dt1.
+    'static s16 turnChase(be<s16>* pValue,s32 target,s32 scale,s32 maxStep,s32 minStep) { CHECK(t60::dt()==1);'
+    $angle=Export-WaterBody ease cLib_addCalcAngleS
+    $angle.Substring($angle.IndexOf('    s32 x = *pValue;'))
+    '#include "d/actor/fork_sailing.h"'
+    Export-WaterSource ship '^static Ship60Speed s_ship60SteerSpeed.*?^static Ship60Start s_ship60TurnSpeedF;'
+    Export-WaterSource ship '^static Ship60Start s_ship60FwdVel;.*?^\}'
+    foreach ($fn in 'firstDecrementShipSpeed','decrementShipSpeed','getAimControllAngle','setMoveAngle','procSteerMove') {
+        Export-WaterBody ship "daShip_c::$fn"
+    }
+} | Set-Content "$out/steering.inc"
+& {
+    'void Hull::move() { const bool t60ff=ship60_frameForm(); if (checkStateFlg(daSFLG_FLY_e)) {'
+    Export-WaterSource ship_exec '^                auto\* helm = sailing::sample\(this\);.*?(?=^                mBeltSpeed.copy)'
+    '} else {'
+    Export-WaterSource ship_exec '^                auto\* const helm = sailing::sample\(this\);.*?(?=^                if \(\(u8\)ship_exec_play\(\)->mEventRun)'
+    '} }'
+} | Set-Content "$out/water_move.inc"
 & {
     Export-WaterBody obj_tide tideChase
     foreach ($fn in 'move_to_aim','set_mtx','mode_norm','mode_gmtw','mode_gmtw_demo','Execute') {

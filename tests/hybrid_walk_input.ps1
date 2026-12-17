@@ -5,34 +5,40 @@ param(
     [switch]$NegativeControls
 )
 $ErrorActionPreference = 'Stop'
+# Inspect each exit code explicitly, including the four fault injections.
+$PSNativeCommandUseErrorActionPreference = $false
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $out = 'build/hybrid-walk-input'
     New-Item -ItemType Directory -Force $out | Out-Null
     function Export-WalkCode($unit, $pattern) {
-        $path = if ($unit -eq 'lib') { 'SSystem/SComponent/c_lib.cpp' } else { "d/actor/d_a_player_main_$unit.cpp" }
+        $path = if ($unit -eq 'lib') { 'SSystem/SComponent/c_lib.cpp' }
+            elseif ($unit -eq 'main') { 'd/actor/d_a_player_main.cpp' }
+            else { "d/actor/d_a_player_main_$unit.cpp" }
         $found = [regex]::Matches((Get-Content -Raw "decomp/wwhd_src/$path"), "(?ms)$pattern")
         if ($found.Count -ne 1) { throw "Cannot isolate $pattern in $unit" }
         $found[0].Value
     }
     & {
-        '#ifdef WALK_DRIVER'
         Export-WalkCode lib '^static s32 divideSignedPPC\(.*?^\}'
         'static s16 nativeTurn(be<s16>* pValue,s32 target,s32 scale,s32 maxStep,s32 minStep) {'
         Export-WalkCode lib '^    s32 x = \*pValue;\s+s16 diff = .*?^    \*pValue = target;\s+return 0;\s*\}(?=\s*/\* 0200F428)'
         'f32 player04bAddCalc(be<f32>* pValue,float target,float scale,float maxStep,float minStep) {'
         Export-WalkCode lib '^    f32 x = \*pValue;\s+if \(x == target\)\s+return std::fabs.*?^\}'
         Export-WalkCode '04b' '^static inline f32 cLib_addCalc_l\(.*?^\}'
+        Export-WalkCode '04b' '^void daPy_lk_c::setNormalSpeedF\(.*?^\}'
+        '#ifdef WALK_DRIVER'
         Export-WalkCode '04b' '^struct LkT60ShapeSnap .*?^static LkT60ShapeSnap g_lkT60ShapeSnap;'
         Export-WalkCode '04b' '^static bool lk_walkStep\(.*?^\}'
         Export-WalkCode '04b' '^namespace hybridLink \{\s+extern "C" .*?wwhd_fork_walk\(\).*?^\}\s*\}(?=\s*#endif)'
-        foreach ($fn in 'setNormalSpeedF','setSpeedAndAngleNormal','procMove') {
+        foreach ($fn in 'setSpeedAndAngleNormal','procMove') {
             Export-WalkCode '04b' "^(?:BOOL|void) daPy_lk_c::$fn\(.*?^\}"
         }
         'BOOL daPy_lk_c::procWait() {'
         Export-WalkCode '04b' '^    bool atnTurn = lk_checkAttentionLock.*?^    if \(checkNextMode\(0\)\) \{.*?(?=^        if \(lkT60_waitTurnStep\(\)\))'
         '    } return TRUE; }'
         '#else'
+        Export-WalkCode '03' '^static inline void forkDodgeRemainder\(.*?^static inline void forkNoteHop\(.*?^\}'
         Export-WalkCode '03' '^static inline f32 lk_fmaddsD\(.*?^\}'
         'void daPy_lk_c::posMoveFromFootPos() { const float dt = t60::dt(); double step = toe;'
         Export-WalkCode '03' '^    auto& walk = .*?;.*?^    if \(stopped\) r = 0;'
@@ -46,6 +52,57 @@ try {
         '    mOldSpeed.copy(speed); }'
         '#endif'
     } | Set-Content "$out/walk.inc" -Encoding UTF8
+    & {
+        # Shared procedure entry stamps and the actual hold decision in execute.
+        'BOOL daPy_lk_c::commonProcInit(int proc) {'
+        Export-WalkCode '01' '^    lkT60_procEntered\(.*?^    lkT60_procInitTurn\(.*?;'
+        Export-WalkCode '01' '^    mCurProc = proc;'
+        Export-WalkCode '01' '^    m3598 = 0\.0f;(?=\s+reinterpret_cast<Player01ProcFuncWords)'
+        '    mProcStartPos.copy(current.pos); return true; }'
+        Export-WalkCode '04' '^static inline bool lk_t60FirstExec\(.*?s_lkT60ProcHold;'
+        'BOOL daPy_lk_c::execute() { const u32 b = gabi::ea(this);'
+        Export-WalkCode '04' '^    if \(t60::dt\(\) != 1.0f && !t60::first_step\(\) && s_lkT60ProcHold.tag.*?^    \}'
+        Export-WalkCode '04' '^    const bool liveTerrain = lkT60Bg::decisionBegin\(.*?;'
+        Export-WalkCode '04' '^    setStickData\(\);'
+        '    sampledA = (mItemTrigger & 1) != 0;'
+        Export-WalkCode '04' '^    lkT60_procOpen\(.*?;'
+        Export-WalkCode '04' '^    const bool freshLanding = .*?(?=^    forkTactNote\()'
+        Export-WalkCode '04' '^    if \(liveTerrain && mCurProc != .*?^        hybridLink::remainder.begin\(this\);'
+        Export-WalkCode '04' '^    lkT60Bg::end\(.*?;(?= /\* true60: the real hits back)'
+        '    return true; }'
+
+        # Normal pad mode, no items competing for the action, no hint/door actor.
+        'void daPy_lk_c::setStickData() {'
+        Export-WalkCode '03' '^    mItemTrigger = 0;.*?^    mOldItemButton = old;'
+        '    u8 bVar2 = buttonMode; [[maybe_unused]] bool bVar1 = false;'
+        Export-WalkCode '03' '^        if \(CPad_CHECK_TRIG_A\(0\)\) \{.*?^        \}'
+        Export-WalkCode '03' '^        if \(CPad_CHECK_HOLD_A\(0\).*?^            mItemButton = .*?;'
+        '}'
+        foreach ($fn in 'getDirectionFromAngle','getDirectionFromCurrentAngle','getDirectionFromShapeAngle') {
+            Export-WalkCode main "^int daPy_lk_c::$fn\(.*?^\}"
+        }
+        Export-WalkCode '02' '^void daPy_lk_c::setDoStatusBasic\(.*?^\}'
+        # The fixed lock actor is present and no action entry competes.
+        'void daPy_lk_c::setDoStatus() { setDoStatusBasic(); }'
+        'BOOL daPy_lk_c::checkNextActionFromButton() {'
+        Export-WalkCode '03' '^        setDoStatus\(\);\s+// HD: the GameCube.*?^        if \(orderTalk\(\)\) \{.*?^        \}'
+        Export-WalkCode '03' '^    if \(mItemTrigger & 1\) \{\s+if \(dComIfGp_getDoStatus\(\) == 0x12.*?^    \}'
+        '    return false; }'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::checkNextMode\(.*?^    \}(?= else \{\s+mDirection = 4;)'
+        '    else return false;'
+        Export-WalkCode '03' '^    if \(!r\) \{\s+r = checkJumpFlower\(\);.*?^\}'
+        foreach ($fn in 'procAtnActorMove_init','procAtnMove_init','procSideStep_init','procBackJump_init','procFrontRoll_init') {
+            Export-WalkCode '03' "^BOOL daPy_lk_c::$fn\(.*?^\}"
+        }
+        Export-WalkCode '04b' '^static uint32_t g_lkT60AtnFlipStep .*?^\}'
+        Export-WalkCode '04b' '^static inline f32 lk_atnTurnCos\(.*?^static inline f32 lk_atnTurnCosFrame\(.*?^\}'
+        'BOOL daPy_lk_c::procWait() {'
+        Export-WalkCode '04b' '^    if \(lkT60_waitTurnStep\(\)\) /\* true60: 30 Hz visual-motion \(2\) addendum 2 .*?^    \}(?=\s+if \(m34C3 == 0\))'
+        '    return TRUE; }'
+        Export-WalkCode '04b' '^void daPy_lk_c::setSpeedAndAngleAtn\(.*?^BOOL daPy_lk_c::procAtnMove\(.*?^\}'
+        Export-WalkCode '04b' '^static bool g_lkT60AtnMoveCall .*?^BOOL daPy_lk_c::procAtnActorMove\(.*?^\}'
+        Export-WalkCode '05' '^BOOL daPy_lk_c::procSideStep\(.*?^\}'
+    } | Set-Content "$out/hop.inc" -Encoding UTF8
     $llvm = (Get-ChildItem (Split-Path $Compiler) -Filter 'libLLVM-*.dll' | Select-Object -First 1).FullName
     foreach ($unit in 'driver','motion') {
         $flags = @()
@@ -57,14 +114,17 @@ try {
     }
     & $Compiler -static "$out/driver.o" "$out/motion.o" -o "$out/walk.exe"
     if ($LASTEXITCODE) { throw 'Walk compilation failed' }
+    $missed = @()
     if ($NegativeControls) {
         foreach ($fault in 'held','whole','steer','clip') {
             & "./$out/walk.exe" $fault
-            if ($LASTEXITCODE -ne 3) { throw "Missed $fault regression" }
+            if ($LASTEXITCODE -ne 3) { $missed += $fault }
         }
     }
     & "./$out/walk.exe"
-    if ($LASTEXITCODE) { throw 'Walk checks failed' }
+    $result = $LASTEXITCODE
+    if ($missed.Count) { throw "Missed walk controls $($missed -join ', ')" }
+    if ($result) { throw "Walk and hop fixture exited with $result" }
 } finally {
     Pop-Location
 }

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <unordered_map>
+#include "hybrid_checks.h"
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d: %s\n",__LINE__,#x); std::abort(); } } while (0)
 using f32=float; using s16=short; using u16=unsigned short; using u32=unsigned;
 using s32=int; using s8=signed char; using u8=unsigned char; using BOOL=int;
@@ -47,6 +48,7 @@ namespace t60 {
 float dt(){return ::dt;}
 unsigned steps(){return 2;}
 bool tick30(){return tick;}
+bool first_step(){return !tick;}
 }
 void t60py_swap_begin(){++swaps;}
 void t60py_swap_end(){--swaps;}
@@ -230,10 +232,25 @@ int dComIfG_Bgsp(){return 0;}
 float cBgS_GroundCross(int,void*){return 10;}
 int fopAcM_GetRoomNo(void*){return 0;}
 int events=0,shocks=0,splashes=0,ropes=0;
+struct RopeSave {
+    int value=0, writes=0, breaks=0;
+    bool wrongKey=false;
+} ropeSave;
 int dComIfGs_getEvent(){return 0;}
-void dSv_event_onEventBit(int,int){++events;}
-int dSv_event_getEventReg(int,int){return 0;}
-void dSv_event_setEventReg(int,int,int){++events;}
+void dSv_event_onEventBit(int,int bit){
+    ++events;
+    if(bit==0x2A10)++ropeSave.breaks;
+}
+int dSv_event_getEventReg(int,int key){
+    ropeSave.wrongKey |= key!=0xA507;
+    return key==0xA507 ? ropeSave.value : 0;
+}
+void dSv_event_setEventReg(int,int key,int value){
+    ++events;
+    ++ropeSave.writes;
+    ropeSave.wrongKey |= key!=0xA507;
+    if(key==0xA507)ropeSave.value=value;
+}
 void dComIfGs_onSwitch(int,int){++events;}
 namespace dPa_name{constexpr int ID_AK_SN_MAGMALIFTSPLASH00=1,ID_AK_JN_OK=2,ID_AK_JN_ELEMENTKIKUZU00=3;}
 constexpr int JA_SE_OBJ_BAL_LIFT_LANDING=1;
@@ -1054,10 +1071,13 @@ void run(){
     }
 }
 }
+#include "hybrid_rope_hint.h"
+
 int main(){
     gust::run();gust::controls();
     geyser::run(false);geyser::run(true);geyser::cancellation();shocks=splashes=ropes=0;
     wood();flame();riders(false);riders(true);reuse();ice();admission();
     iceControls();damage(true);damage(false);
-    std::puts("Hybrid lifts passed. Gust sender and receivers, geyser order, rope damage, boarding, ice path and release.");
+    rope_hint::run();
+    return hybridResults();
 }

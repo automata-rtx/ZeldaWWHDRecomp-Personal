@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
+#include "hybrid_checks.h"
 #include "d/fork_hybrid.h"
 using f32=float; using s16=short; using s32=int; using u32=unsigned;
 using u8=unsigned char; using u16=unsigned short; using BOOL=int;
@@ -76,7 +77,6 @@ float CPad_GET_ANALOG_R(int){return trigger;}
 bool CPad_R_LOCK_TRIGGER(int){return jump;}
 int cLib_distanceAngleS(int,int){return 0;}
 void hd_seStartByName(int){}
-void dKyw_tact_wind_set(int,short){}
 float* dKyw_get_wind_power(){return &wind;}
 cXyz* dKyw_get_wind_vec(){return &windDir;}
 bool ship60_swiftFlag(bool x){return x;}
@@ -85,9 +85,32 @@ float ship60_endRate(int,void*,int){return 1;}
 bool ship60_passEnd(int,void*,int,float){return false;}
 #define PORT_SHIP(site,a,x) (x)
 float cLib_addCalc(float*,float,float,float,float);
+// Map the direction chases back to the same vector seen by the ship.
+using WeatherVector=cXyz;
+static struct {
+    struct {
+        u16 mTactWindAngleX;
+        s16 mTactWindAngleY,mEvtWindAngleX,mEvtWindAngleY;
+        u8 mTactWindAngleFlags,mEvtWindSet;
+    } mWind;
+} weather;
+static struct {u16 mWindX,mWindY;} saveWind;
+static auto* weatherSavePointer=&saveWind;
+static auto* dKy_getWeatherEnvlight(){return &weather;}
+static u32 weatherdKyw_get_wind_vec(){return 0x9FC;}
+static u32 environment(){return 0;}
+struct WindEntry {struct {float value; u32 bits;} sine,cosine;};
+static struct {WindEntry mEntries[8192];} weatherSinCosTable;
+static float* windComponent(u32 addr){
+    switch(addr){
+    case 0x9FC: return &windDir.x;
+    case 0xA00: return &windDir.y;
+    case 0xA04: return &windDir.z;
+    default: assert(addr==4); return &wind;
+    }
+}
 void weatherAddCalc(u32 addr,float t,float s,float hi,float lo){
-    assert(addr==4);
-    cLib_addCalc(&wind,t,s,hi,lo);
+    cLib_addCalc(windComponent(addr),t,s,hi,lo);
 }
 constexpr float zeroValueHD=0;
 int divideSignedPPC(int a,int b){return a/b;}
@@ -95,7 +118,8 @@ float fsubs_ppc(float a,float b){return a-b;}
 float fadds_ppc(float a,float b){return a+b;}
 float fmuls_ppc(float a,float b){return a*b;}
 namespace gabi {
-template<class T> T* at(u32 addr){assert(addr==4);return &wind;}
+template<class T> T* at(u32 addr){return windComponent(addr);}
+template<> WeatherVector* at(u32 addr){assert(addr==0x9FC);return &windDir;}
 template<class T> struct Local { T val{}; T* get(){return &val;} T* operator->(){return &val;} };
 using ::fsubs_ppc; using ::fadds_ppc; using ::fmuls_ppc;
 float fmadds(float a,float b,float c){return std::fma(a,b,c);}
@@ -110,6 +134,7 @@ float cM_ssin(short a){return std::sin((a&~7)*rad);}
 // otherwise inject a small positive target when the sail loses wind.
 float cM_scos(short a){return std::abs(a&~7)==16384?0.f:std::cos((a&~7)*rad);}
 short cM_atan2s(float x,float z){return short(std::atan2(x,z)/rad);}
+u32 weatherAtan2Register(float x,float z){return cM_atan2s(x,z);}
 static unsigned ship_counter, g_ship60TillerWholeStep, g_ship60YExactStep;
 static unsigned& ship_exec_counter=ship_counter;
 struct Ship60Start;
@@ -383,6 +408,72 @@ static void ramp(int order){
     }
     wind=.5f;
 }
+// A fully deflected helm at speed 40 turns trunc(128 * 2.8) = 358.
+// Exactly 1/16 revolution still selects north. One unit beyond selects
+// north-east. Put the crossing strictly in the second half in either direction.
+static void swiftBoundary(bool late,int side,bool cross,bool enabled,bool press){
+    daShip_c a;
+    const int endYaw=4096+int(cross==(side>0));
+    const int startYaw=endYaw-side*358;
+    a.current.angle.y=a.shape_angle.y=startYaw;
+    a.mStickMVal=1;
+    a.mStickMAng=side*16384;
+    a.mTillerAngle=-side*8192;
+    a.speedF=a.mFwdVel=40;
+    a.mSwiftSailActive=swift=enabled;
+    wind=.5f;
+    windDir={0,0,1};
+    weather={};
+    // A plain sail leaves the existing north command alone. For Swift,
+    // start with a distinct sector so an omitted write cannot pass.
+    saveWind={0,u16(enabled?0x6000:0x4000)};
+    weather.mWind.mTactWindAngleY=saveWind.mWindY;
+    weather.mWind.mTactWindAngleFlags=1;
+    launches=sounds=0;
+    wwhd_t60_step_counter+=2;
+    for(int k=0;k<2;k++){
+        jump=press && k==int(late);
+        step(a,k==0);
+        const int yaw=startYaw+side*179*(k+1);
+        const bool flying=press && k>=int(late);
+        hybridCheck("swift-wind",a.shape_angle.y==yaw && a.current.angle.y==yaw &&
+            a.checkStateFlg(daSFLG_FLY_e)==flying && launches==int(flying) && !sounds,
+            "late=%d side=%d cross=%d swift=%d press=%d half=%d yaw=%d expected=%d launches=%d sounds=%d",
+            late,side,cross,enabled,press,k+1,a.shape_angle.y,yaw,launches,sounds);
+    }
+    jump=false;
+    const int command=enabled && endYaw>4096 ? 0x2000 : 0x4000;
+    const auto& w=weather.mWind;
+    hybridCheck("swift-wind",saveWind.mWindX==0 && saveWind.mWindY==command &&
+        w.mTactWindAngleX==0 && w.mTactWindAngleY==command && (w.mTactWindAngleFlags&1) &&
+        dKyw_get_tactwind_dir()==int(enabled),
+        "late=%d side=%d cross=%d swift=%d press=%d yaw=%d saved=(%d,%d) tact=(%d,%d) flags=%x expected=(0,%d)",
+        late,side,cross,enabled,press,endYaw,saveWind.mWindX,saveWind.mWindY,
+        w.mTactWindAngleX,w.mTactWindAngleY,w.mTactWindAngleFlags,command);
+    // Read the completed command over the next weather interval. Starting
+    // at north, both diagonal components hit the .01 per-tick chase limit.
+    for(int k=1;k<=2;k++){
+        step(a,k==1);
+        consumeWind();
+        const float change=command==0x2000 ? .005f*k : 0;
+        hybridCheck("swift-wind",windDir.x==change && windDir.z==1-change &&
+            saveWind.mWindY==command && launches==int(press) && (!press || a.shape_angle.y==endYaw),
+            "late=%d side=%d cross=%d swift=%d press=%d weather half=%d saved=%d wind=(%.9g,%.9g) expected=(%.9g,%.9g)",
+            late,side,cross,enabled,press,k,saveWind.mWindY,windDir.x,windDir.z,change,1-change);
+    }
+    // A different writer in flight must not be overwritten by another
+    // launch completion. The new diagonal command turns back toward -X.
+    if(press){
+        const cXyz before=windDir;
+        dKyw_tact_wind_set(0,0x6000);
+        step(a,true);
+        consumeWind();
+        hybridCheck("swift-wind",saveWind.mWindY==0x6000 && w.mTactWindAngleY==0x6000 &&
+            !dKyw_get_tactwind_dir() && windDir.x==before.x-.005f && windDir.z==before.z-.005f,
+            "late=%d side=%d cross=%d swift=%d airborne override saved=%d tact=%d wind=(%.9g,%.9g)",
+            late,side,cross,enabled,saveWind.mWindY,w.mTactWindAngleY,windDir.x,windDir.z);
+    }
+}
 int main(){
     ramp(-1);
     ramp(1);
@@ -406,5 +497,17 @@ int main(){
     check(sailing::begin(&b)==nullptr,1);
     mode=1; wwhd_t60_dt=1;
     check(sailing::begin(&b)==nullptr,1);
-    std::puts("Hybrid sailing passed: 9600 travel intervals, partial and varying wind, changed inputs, both jump phases and negative controls");
+    wwhd_t60_dt=.5f;
+    for(int i=0;i<8192;++i){
+        auto& e=weatherSinCosTable.mEntries[i];
+        e.sine.value=cM_ssin(i*8);
+        e.cosine.value=cM_scos(i*8);
+    }
+    for(bool late:{false,true}) for(int side:{1,-1}){
+        swiftBoundary(late,side,true,true,true);
+        swiftBoundary(late,side,false,true,true);
+        swiftBoundary(late,side,true,false,true);
+        swiftBoundary(late,side,true,true,false);
+    }
+    return hybridResults();
 }

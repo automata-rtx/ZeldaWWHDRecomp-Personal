@@ -26,7 +26,7 @@ function Export-LiftFunctions([string]$unit, [string[]]$names) {
     }
 }
 Export-LiftFunctions klft 'klftLoad','ride_call_back','klftMatrix','klftHalf','daKlft_Execute' | Set-Content "$out/wood.inc"
-Export-LiftFunctions mflft 'mflftLoad','ride_call_back','mflftMatrix','mflftHit','himo_move','mflftHalf','mflft_move','daMflft_Execute' | Set-Content "$out/fire.inc"
+Export-LiftFunctions mflft 'mflftLoad','ride_call_back','mflftMatrix','mflftCuts','mflftCountCut','mflftHit','himo_move','mflftHalf','mflft_move','daMflft_Execute' | Set-Content "$out/fire.inc"
 Export-LiftFunctions icelift 'iceLoad','rideCallBack','daIlift_c::CreateInit','daIlift_c::set_next_pnt','daIlift_c::lift_normal_move','daIlift_c::path_move','icePlayer','daIlift_c::lift_wave','iceAttributes','iceHalf','daIlift_c::_execute' | Set-Content "$out/ice.inc"
 Export-LiftFunctions mflft 'mflft_class::setLiftUp' | Set-Content "$out/liftup.inc"
 function Export-LiftRegion($unit,$start,$end) {
@@ -48,7 +48,13 @@ Export-LiftRegion player_main_04 'if (mFanWindTimer != 0 && !lkT60_atStep())' ' 
 Get-Content "$src/include/d/actor/d_a_player_at_t60.h" | Where-Object { $_ -match '^static inline bool lkT60_atStep\(' } | Set-Content "$out/atstep.inc"
 Export-LiftRegion player_main_04 'if (mFanWindSphTimer != 0) { /* mFanWindSphTimer */' '        LinkCollisionApi::ResetAtHit(&mFanWindSph);' | Set-Content "$out/sphere.inc"
 Add-Content "$out/sphere.inc" '}'
+$units['tag_hint']=Get-Content -Raw "$src/d/actor/d_a_tag_hint.cpp"
+$units['conv']=Get-Content -Raw "$src/include/d/t60conv.h"
+Export-LiftRegion conv 'namespace t60c {' '/* the 30 Hz frame tag' | Set-Content "$out/hint.inc"
+Add-Content "$out/hint.inc" '}'
+Export-LiftRegion tag_hint 'static s32 isSwitch(' 'void daTag_Hint_c::makeEventId()' | Add-Content "$out/hint.inc"
+Export-LiftFunctions tag_hint 'daTag_Hint_c::actionHunt','daTag_Hint_c::actionArrival','daTag_Hint_Execute','daTag_Hint_Create' | Add-Content "$out/hint.inc"
 & $Compiler -std=c++20 -static -Wall -Werror -ffp-contract=off "-I$out" -isystem "$src/include" "$PSScriptRoot/hybrid_rope_lifts.cpp" -o "$out/verify.exe"
 if ($LASTEXITCODE) { throw 'Lift fixture compilation failed' }
 & "$out/verify.exe"
-if ($LASTEXITCODE) { throw 'Lift regression' }
+if ($LASTEXITCODE) { exit $LASTEXITCODE }

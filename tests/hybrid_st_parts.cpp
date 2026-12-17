@@ -3,7 +3,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <unordered_map>
+#include "hybrid_checks.h"
 #include "parts.inc"
+#include "terrain.inc"
+#include "damage.inc"
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
 extern "C" __declspec(dllimport) unsigned __stdcall SetErrorMode(unsigned);
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d, step %u: %s\n",__LINE__,t60_step_counter(),#x); std::exit(1); } } while (0)
@@ -52,6 +55,7 @@ static float jointShift;
 static st_class* a;
 static st_class* upper;
 static constexpr double rad=3.141592653589793/32768.;
+#include "hybrid_st_parts_services.h"
 static void identity(Mtx34& m) {
     for(int i=0;i<3;i++) for(int j=0;j<4;j++) m.m[i][j]=float(i==j);
 }
@@ -168,15 +172,13 @@ void gmem_call(Cpu* c, u32 addr, int, int, int) {
         st_class* actor;
         if(x==gabi::ea(&a->mAcch)) actor=a;
         else {CHECK(x==gabi::ea(&upper->mAcch)); actor=upper;}
-        actor->mAcch.m_ground_h=ground; actor->mAcch.m_flags=0;
-        if (actor->current.pos.y<=ground) {
-            actor->current.pos.y=ground; actor->speed.y=0; actor->mAcch.m_flags=0x20;
-        }
+        checkFloor(actor);
         break;
     }
     case 0x02018C8C: gabi::at<cM3dGSph>(x)->mRadius=f; break;
     case 0x02018D40: gabi::at<cM3dGSph>(x)->mCenter.copy(*gabi::at<cXyz>(y)); break;
     case 0x0200E240:
+        if (headCombat && y==gabi::ea(&a->mBodySph[0])) submit(y);
         if (!t60::tick30()) {
             if(y==gabi::ea(&a->mWeaponSph)) {
                 CHECK(a->mWeaponSph.mObjAt.mSPrm&1);
@@ -192,6 +194,17 @@ void gmem_call(Cpu* c, u32 addr, int, int, int) {
     case 0x025162A4: c->r[3]=stSphere(x).mObjTg.mRPrm & 1; break;
     case 0x02516300: c->r[3]=stSphere(x).mObjTg.mHitObj; break;
     case 0x02518DB0: case 0x025192A8: {
+        if (headCombat) {
+            auto* at=gabi::at<CcAtInfo>(addr==0x025192A8?y:x);
+            if (addr==0x025192A8) {
+                ++headHits;
+                c->r[3]=gabi::ea(::cc_at_check(gabi::at<fopAc_ac_c>(x),at));
+            } else c->r[3]=gabi::ea(::at_power_check(at));
+            cutBit=at->mPlCutBit;
+            attackType=at->mResultingAttackType;
+            baseDamage=at->mDamage;
+            break;
+        }
         auto* info=gabi::at<Stalfos::AttackInfo>(y && addr==0x025192A8?y:x);
         info->mpActor=gabi::at<void>(hero); info->mDamage=4;
         info->mResultingAttackType=1; info->mPlCutBit=spin?0x80:1;
@@ -725,10 +738,11 @@ static void interruptions() {
     ++a->mBsPcId;
     phase(true); CHECK(!parts::current(a));
 }
+#include "hybrid_st_parts_cases.h"
 int main(int argc,char** argv) {
     SetErrorMode(3);
     fault=argc>1?argv[1]:"";
-    for(unsigned page:{0u,0x10000u,0x20000u,0x30000u,0x40000u,0x50000u,0x10180000u,0x101f0000u,
+    for(unsigned page:{0u,0x10000u,0x20000u,0x30000u,0x40000u,0x50000u,0x10180000u,0x101e0000u,0x101f0000u,
                        0x10470000u,0x104a0000u,0x104b0000u})
         CHECK(VirtualAlloc(PPC_MEM_BASE+page,65536,0x3000,4)==PPC_MEM_BASE+page);
     Cpu cpu{}; gabi::cpu=&cpu; cpu.r[1]=0x40000;
@@ -746,5 +760,7 @@ int main(int argc,char** argv) {
     l_HIO.mStepStartFrame2=44; l_HIO.mStepEndFrame2=53; l_HIO.mReassembleTime=200;
     ballistic(); skull(); lastHead(); animatedSplit(); upperLaunch(); docking();
     ownership(); interruptions(); recovered(false); recovered(true);
-    std::puts("Stalfos parts and both recovery paths passed");
+    headDamage();
+    upperLanding();
+    return hybridResults();
 }

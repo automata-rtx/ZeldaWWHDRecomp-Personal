@@ -167,6 +167,8 @@ The [actor test notes](../../tests/hybrid_actor_validation.md) track offline evi
 
 ## Reproduce the checks
 
+`pwsh -File tools/fork/hybrid-regressions.ps1` runs the focused [transition and contact tests](../../tests/hybrid_actor_validation.md#transition-and-contact-regressions) offline. The full suite includes them. Each `HYBRID_CHECK` line reports one behavior. A failure means at least one check disagreed with its reference. A missing result means the runner could not establish coverage. Both block acceptance. Run with `-Python` and `-Compiler` to override tool paths.
+
 `pwsh -File tools/fork/hybrid-check.ps1` runs without the game. This covers
 scheduler and input tests, actor-source timing checks, and isolated gameplay
 functions with simulated engine services. Failed motion checks and incomplete
@@ -213,10 +215,23 @@ Use `-Mode true60` and `-Mode true120` for legacy controls. The switch
 script uses the request path behind the checkbox. It checks gameplay
 steps and the camera timeline, leaving the actual UI for hands-on testing.
 
-## Offline coverage for the current controls
+## Transition and contact fixes
 
-The December 17 checks passed for walking, wall delays, six ground cuts,
-lock-on, automatic tracking, steering, wind ramps and water contact.
+The first December 17 tests missed changes of action, hits delivered after
+the swing and extra draws between gameplay steps. The expanded
+[regression checks](../../tests/hybrid_actor_validation.md#transition-and-contact-regressions)
+reproduced 12 failures at decomp `5be8f4d6`. Keep both starting phases in coverage.
+
+| Area | Hybrid handling | Playtest |
+|---|---|---|
+| Dodging | A fresh A press reaches the normal button handler on strafe entry. A late hop keeps the approach already travelled and spends only the remaining time on launch. | Tap A as lock-on movement begins. Alternate sides on level ground and a slope. |
+| Sword | A thawing thrust accounts for the speed on either side of hit stop. Orca's teaching guard can receive the last active half of a swing before his next lesson update. | Thrust through hit stop. Check single lesson credit and rejected swings. |
+| Arrows | Clip the shot at the surface and resolve earlier targets before committing a splash. Start a stone rebound on the next available movement step. | Shoot at a switch near water, then at stone. Check the first impact, splash and return. |
+| Stalfos | The detached head classifies the attack that hit it. Upper-body recovery remembers a valid landing through the next ground check. | Follow a jump cut with a spin. Watch damage and the transition back to walking. |
+| Rope lift | A due partial-cut hint advances before a fresh cut can replace its timer. | Space out cuts and check hint progression through the final break. |
+| Sailing | Complete the launch turn for Swift Sail wind selection. Align steering recovery to the water contact. | Jump while turning across a wind sector. Keep turning through landing in both directions. |
+| Vegetation | Ground placement and the visibility flags used by collision advance on gameplay steps. Additional pictures can still update the drawing matrices. | Cut grass and flowers as they appear while turning the camera at different frame caps. |
+
 The [actor fixtures](../../tests/hybrid_actor_validation.md#ground-controls-and-sailing)
 use controlled inputs and geometry. The camera checks exercise the view
 producer and draw history separately. Live animation, input latency,
