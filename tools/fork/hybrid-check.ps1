@@ -40,10 +40,17 @@ try {
     if ($LASTEXITCODE) { throw 'Failure in hybrid_world' }
     Write-Output 'PASS hybrid_world'
     $failed = @()
-    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact','hybrid_blade','hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks','hybrid_projectile_actors','hybrid_projectile_flight','hybrid_puzzles','hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops','hybrid_vegetation','hybrid_plants','hybrid_npc_walk','hybrid_npc_steering') {
+    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact','hybrid_blade',
+            'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks','hybrid_rope_lifts',
+            'hybrid_projectile_actors','hybrid_projectile_flight','hybrid_puzzles','hybrid_environment',
+            'hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops',
+            'hybrid_keese','hybrid_stalfos','hybrid_st_parts','hybrid_battle','hybrid_vegetation','hybrid_plants',
+            'hybrid_npc_walk','hybrid_npc_steering','hybrid_companions',
+            'hybrid_world_input','hybrid_walk_input','hybrid_cut_input','hybrid_follow','hybrid_sailing','hybrid_water') {
         try {
             $options = @{}
-            if ($name -eq 'hybrid_pickup_audio') { $options.Python = $Python }
+            if ($name -in 'hybrid_pickup_audio','hybrid_walk_input') { $options.Python = $Python }
+            if ($name -in 'hybrid_battle','hybrid_walk_input','hybrid_cut_input','hybrid_follow') { $options.NegativeControls = $true }
             & "./tests/$name.ps1" -Compiler $Compiler @options
             if ($LASTEXITCODE) { throw "Exit $LASTEXITCODE" }
         } catch {

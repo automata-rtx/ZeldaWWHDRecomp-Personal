@@ -9,7 +9,7 @@ namespace fork::wall_climb {
 // only on fresh evidence from d_a_player_climb_hybrid.h (same latch key).
 inline uint32_t key(uint32_t player) { return 0xC11B6000u ^ player; }
 inline bool supported(uint32_t action) {
-    return action == 0x3F || action == 0x40 || action == 0x30;
+    return (action >= 0x3D && action <= 0x40) || action == 0x30;
 }
 
 // The optional wall mod counts seconds and stamina in floats. Round a pair

@@ -1,8 +1,10 @@
 # Moving surfaces at high logic rates
 
-Historical True logic study. For Hybrid, use the [accuracy policy](hybrid-60.md#what-counts-as-correct).
-
-Original study of port `89264440` and decomp `5cefb0c`. See [Hybrid 60](hybrid-60.md) for implemented coverage and remaining limits.
+Historical True logic study of port `89264440` and decomp `5cefb0c`.
+For Hybrid, use the [current coverage](hybrid-60.md#implementation-and-coverage)
+and [accuracy policy](hybrid-60.md#what-counts-as-correct). Hybrid supports
+eligible moving walls and landing surfaces. [Tide meshes and hull contact](hfr-sky-sea.md#hybrid-sailing-and-water-contact)
+also update between script decisions.
 Game paths below start at `decomp/wwhd_src/`.
 
 ## What counts as converted
@@ -13,7 +15,7 @@ leave it between the original 30 Hz updates. Count physical steps and
 contacts separately from animation frames. Verify both original timing
 and the response to new input.
 
-At present, `include/true60.h` admits actors to the step scheduler.
+In the original study, `include/true60.h` admits actors to the step scheduler.
 `include/d/t60_whole.h` can still skip their intermediate logic.
 `d/actor/d_a_player_main_04.cpp` requests a 30 Hz hold on such carriers.
 `runtime/src/t60/t60.cpp` applies requests on the next frame and

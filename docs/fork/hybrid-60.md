@@ -53,10 +53,13 @@ For the detailed [validation policy](../../decomp/docs/hybrid-ground-truth.md) a
 | Scheduling | `interp.cpp`, `fork/hybrid_clock.h`, `t60/t60.cpp`. Read input at the physical deadline. Each step owns the first picture after it. Pace the handoff to the painter separately. Keep an unfinished pair on its original rules across a mode switch. |
 | Input and camera | `fork/hybrid_camera.h`, `mods/camera.cpp`, `t60_draw.cpp`. Consume input once per step. Sample unshaken turns at display time, one physical step ahead of the aligned world when both samples are available. Keep the aligned view on invalid history and whole-frame timing for held cameras. Restore shake once. Fade the lead after the aligned curve reaches the release point. |
 | Presentation | `fork/hybrid_present.h` protects simulation during Vulkan backpressure. `cheapib.cpp` bypasses replay. `interp_fx.cpp` samples particle and emitter history at the displayed time, including exact half and final frames. |
-| World | `d_s_play_8.cpp` and `f_ap_game.cpp` separate simulation from display. Room darkness advances in half increments. Each physical step prepares the vegetation list when grass, flowers, trees or bushes are present. Tree and bush attacks use both steps. Only the closing check displaces bodies. Flowers check cuts, bending and body contact on both steps. |
+| World | `d_s_play_8.cpp` and `f_ap_game.cpp` separate simulation from display. Room darkness advances in half increments. Vegetation samples attacks on both steps. Link, Moblins and Bokoblins can push against trees and bushes between native checks. The plant also receives the contact. Flowers sample cuts, bending and bodies twice. |
 | Link | `d_a_player_contact_hybrid.h`, `d_a_player_hybrid.h` and the terrain helpers. Split ordinary air steering, open and straight automatic crawling and free knockback. Use checked positions for landings, ledge departures, step-downs, wall clips, ladder and wall grabs, water entry and surfacing. A predicted position cannot activate a trigger. |
+| Ground controls | `d_a_player_walk_hybrid.h` splits the normal ground command. Finish an unchanged turn and speed change on the original curve. A new command spends only its own half. `d_a_player_cut_hybrid.h` separates ground cut input, actual playback, recovery and the combo countdown. A held movement entry can accept a sword press. |
+| Targeting and tracking | `fpcEx_Execute` calls `wwhd_fork_lock_step` on the second turn of a live scene. Recheck the button and current target. Only a transition can start another cursor effect. `d_camera_hybrid.h` tracks follow, lock and riding views. Keep the closing camera calculation and discard old samples on a target or style change. |
+| Sailing and water | `fork_sailing.h` splits ordinary helm, thrust and travel. The hull reads the current water at each step. `d_a_obj_tide.cpp` moves eligible water meshes between scripted updates. KANKYO runs its wind branch twice. `forkWindChase` preserves the original damping and speed limits across an unchanged pair. Weather decisions, audio and random draws still run once. |
 | Climbing | `d_a_player_climb_hybrid.h`, `wwhd_fork_climb` and `fork/wall_climb.h`. Check nearly vertical fixed walls and eligible rigid moving walls after each stroke step. Carry Link once from the last grip, even if the wall moves after him. After the headroom check, transfer the grip to the landing surface for the pull-up. The optional stamina mod charges by elapsed time. |
-| Body contact | `fork_contact_server.h` and `d_cc_s.cpp`. Track ordered, weighted pushes between eligible Link, Moblin, Bokoblin and ChuChu bodies. Track both participants across two steps, including wall clipping and changes of state. An unrelated shove or a missed swing need no longer block the whole group. Storage grows with the contacts. Native registration limits still apply. |
+| Body contact | `fork_contact_server.h` tracks pushes between eligible Link, Moblin, Bokoblin, ChuChu, companion, Keese and Stalfos shapes. Respect group masks, weight, clipping and earlier contacts. The seven Stalfos spheres share one actor. Their local centers move during collision checks, but only the other actor spends a push. Native registration limits still apply. |
 | Moving surfaces | `fork_lift*.h`, `fork_surface.h`, `fork_passenger*.h`, `d_bg_s.cpp`. Hbrf1, Hlift, eligible Hmlif routes, descending leaf lifts, the running Windfall wheel, balance lifts and eligible pirate ship and raft decks. The wheel updates six meshes, ten side cylinders and five hanging spheres. Carry uses rider-specific matrices and yaw. A zero carry event preserves Link's physical midpoint without adding the displacement twice. |
 | Attachments and balance | `fork_passenger_motion.h` tracks rigid contact by rider. Hookshot and embedded arrows follow supported meshes. The attached pirate door updates between script decisions. `d_a_obj_balancelift.cpp` samples signed rider loads per half, deduplicates callbacks and weights the pivot response by time aboard. |
 | NPCs | `fork_npc.h` splits eligible ground movement and terrain checks in bm1, bmcon1, btsw2, gp1, kf1, kk1_b, ko1, mk, mn, ob1, p2, people, pf1, photo, roten, tc, uk and yw1. This includes both P2 approaches and ordinary Tc jail walking. Steering previews keep route decisions private. A late stop preserves checked travel. |
@@ -67,6 +70,25 @@ For the detailed [validation policy](../../decomp/docs/hybrid-ground-truth.md) a
 | Knockback | `c_damagereaction.cpp` starts a Bokoblin or Moblin launch at the hit. Discard pre-hit displacement and floor corrections for a closing-step throw. Keep real collision checks and the original move-before-gravity arc. |
 | Combat | `fork_blade_server.h` and `fork_enemy_server.h`. Check Link's sword and spin, Moblin swings including jail guards, Bokoblin first and special strikes, Darknut swings, palm, kick, jump and spin, and ChuChu jumps and active electric contact. Respect each attack window. A rejected contact leaves the strike available. An accepted shield contact counts. |
 | Puzzles | `fork_puzzle.h` and the swtact, tag_event, swattack and swhit0 actors check song eligibility, entry and hit switches on both halves. Preserve a brief valid entry through queue rejection and retire it on acceptance or cancellation. A held song gives one activation. Crystal cooldown and expiry follow the start phase. |
+
+### Additional physical steps
+
+These paths run in Hybrid gameplay. [Offline checks](../../tests/hybrid_actor_validation.md#additional-hybrid-fixtures) use simulated engine services. Live checks are pending.
+
+| Area | What updates on the extra step | What still needs a full interval and how to check it |
+|---|---|---|
+| Keese | Flight, pursuit, circling, reserve, lunges, recoil and live poses, including active burning. Split body pushes follow the native collision groups. | Group and path choices can roll new targets. Freeze and shrink replace motion. Check wake-up near a wall, floor contact during flight, a final bite, shield recoil and thaw. |
+| Stalfos | Patrol and combat movement, body and weapon joints, guard facing, detached travel, head hits and both reassembly routes. Use actual timer decrements through hit stop. | Only the action can change animations, attach parts or award a kill. The extra joint evaluation needs the callback-free body rig. Check a moving guard, spin past a wall, kick, last vulnerable head hit and one reward. |
+| Link | Five airborne combat checks track elapsed motion from launch. External impulses can interrupt that interval. A checked landing reaches the battle procedure before the next cut decision. | Animation and enemy state still decide whether a parry succeeds. Compare a clean jump with a slope landing, an interrupted rise and a parry near the end of the window. |
+| Medli and Makar | Controlled steering, movement, body pushes, moving floors, brief landings, radial and directional wind for Medli, propeller descent, braking and bounce for Makar. | Both input samples feed one action decision. Launch, cancellation and landing effects must fire once. Check a quick reversal, landing then sliding off an edge, gust entry and control loss during flight. |
+| Rope and ice lifts | Collision meshes, individual rope contacts, rider changes, geyser support in either actor order, wind direction on boarding and ice traction. | Route and break events need a single owner. Cut the final rope, leave a geyser, board during a gust and add another rider while Link tilts the ice. Check carry, impulse direction and a single break. |
+| Pressure and light | Yellow, Iron Boots and flat plates sample pressure and travel. Shield, harp and mirror rays use updated geometry and accumulate valid light from multiple sources. | Keep one save write per activation and advance lamp fades and animation once at full duration. Check release and re-entry during effects, a moving blocker and two rays arriving in reverse order. |
+
+### Control and sailing checks
+
+- Push into a wall, release and re-enter. Climb starts can respond on either step. Delayed jumps and grabs still require the original contact duration. Unsafe attachments and unequipping can still hold the climb until the next full update.
+- Turn while walking, brake during a stride, tap lock-on and queue a cut near recovery. Compare distance, attack timing and the target's response. The draw history accepts a midpoint only when the settled automatic camera reports a checked view. Verify a pillar crossing and a switch from lock-on to manual aim.
+- Steer in changing wind, switch sails and jump across a crest. A continuous wind ramp must produce the same boat speed and distance in either actor order. A new wind command can alter only the remaining travel. Check for a single landing impulse and splash.
 
 ### Known behavior: forward thrusts
 
@@ -96,9 +118,10 @@ These are implementation risks to resolve. None requires matching the old sampli
   so an extra strike cannot restart a capture. Test refusal and retry.
 - Scripted rewards and hook-carried items have their own delivery rules.
   Check cancellation and a new boomerang crossing the same item.
-- Tree and bush body pushes still move the actor directly. A second call
-  would push twice. Keep non-cut reactions and slot release together.
-  Check a body beside a cut, full animation pools and repeated wind.
+- Eligible Link, Moblin and Bokoblin movement can consume a tree or bush
+  push on either step. Other bodies lack a matching displacement reader.
+  Keep non-cut reactions and slot release together. Check overlapping
+  trunks, a clip, a cut beside a body, full animation pools and repeated wind.
 - Only carriers accepted by `Motion::rigid` can supply attachment history.
   Deforming walls, steep faces and unverified carriers retain the original
   timing. A single transform could slide Link off the grip. Check both
@@ -131,7 +154,7 @@ These are implementation risks to resolve. None requires matching the old sampli
 The [actor test notes](../../tests/hybrid_actor_validation.md) track offline evidence and open integration checks. The lift acceleration, Octorok speed cap, Wind Crest and Darknut midpoint fixtures now pass. Playtest these on both phases with a near miss and a no-contact route.
 
 - `d_a_player_main_03.cpp` (`procSideStep_init`, `procBackJump_init`), `d_a_player_hybrid.h` (`Flight::advance`) and `d_a_player_landline_t60.h` (`lkT60Land::begin`). The archived level route preserves all five vertical paths. The old apparent height deficit came from treating stored launch speed as the initial slope, ignoring that gravity applies before movement. Test slopes, ground snap and trigger delivery separately. A logged floor return only brackets contact.
-- `d_a_player_hybrid.h` (`battleThreshold`). Isolated sustained crossings took up to about 32 ms after the ideal sample. Test a condition that disappears within the pair. The sustained-input fixture cannot prove delivery for a short crossing.
+- `d_a_player_hybrid.h` (`battleThreshold`). The speed tests anticipate whole gravity increments. Check both launch phases and a short external speed change. Moving an uninterrupted threshold earlier can shorten the arc.
 - `f_ap_game.cpp` (`fapGm_Execute`) and `d_s_play_8.cpp` (`dScnPly_Draw`). Audit consumers of the shared frame counter and the vegetation list. A new midpoint producer needs a matching reader before the scene clears it.
 
 ### Runtime follow-ups
@@ -190,6 +213,15 @@ Use `-Mode true60` and `-Mode true120` for legacy controls. The switch
 script uses the request path behind the checkbox. It checks gameplay
 steps and the camera timeline, leaving the actual UI for hands-on testing.
 
+## Offline coverage for the current controls
+
+The December 17 checks passed for walking, wall delays, six ground cuts,
+lock-on, automatic tracking, steering, wind ramps and water contact.
+The [actor fixtures](../../tests/hybrid_actor_validation.md#ground-controls-and-sailing)
+use controlled inputs and geometry. The camera checks exercise the view
+producer and draw history separately. Live animation, input latency,
+collision and the combined rider, hull and sea still need a playtest.
+
 ## Known limits of legacy checks on Windows
 
 The separate upstream `compare60_test.py` wrapper tests require zsh. Two lock-on
@@ -202,13 +234,9 @@ decomp checkpoint `2093c01`. They do not determine Hybrid acceptance.
 
 These are historical measurements. Require the uninterrupted path at shared times. Investigate changed outcomes against the contact evidence described above.
 
-The revised build passed the offline suite, including all 181 integer caps,
-variable budgets, actor harnesses, 61 runtime tests, 13 trace tests and 19
-source checks. A new `--turn` check measures angular speed in the walking
-script's steady turn. It rejected the earlier 90, 120 and 144 fps traces
-despite their continuous timestamps. Scripted input previously lacked
-a live preview sample. The recordings cannot establish live controller
-behavior. No gameplay runs have been made with this revision.
+The `--turn` check rejected the earlier 90, 120 and 144 fps traces despite
+their continuous timestamps. Scripted input previously lacked a live
+preview sample. Those recordings cannot establish live controller behavior.
 
 ### Earlier build only
 

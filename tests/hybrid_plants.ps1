@@ -39,7 +39,7 @@ try {
     }
     & {
         [regex]::Match($tree,'(?ms)^static const f32 groundRaise .*?^static const f32 windFrequency .*?;').Value
-        Export-PlantFunctions $tree @('tree_ensureAnm','tree60_animate_between','dTree_data_c::WorkAt',
+        Export-PlantFunctions $tree @('tree_ensureAnm','tree60_animate_between','dTree_data_c::WorkCo','dTree_data_c::WorkAt',
             'dTree_data_c::hitCheck','dTree_data_c::animation','TreePacketState::newAnm','TreePacketState::calc')
     } | ForEach-Object {
         # Mirror the glue's placement of BE locals in the guest window.

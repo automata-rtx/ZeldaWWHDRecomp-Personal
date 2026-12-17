@@ -68,7 +68,14 @@ const int g_log_joint = getenv("WWHD_T60_DRAWLOG_JOINT") ? atoi(getenv("WWHD_T60
 uint64_t g_pass = 0;
 uint32_t g_drawing = 0;
 
-struct Exec { double time; uint64_t pass; uint32_t id; };
+struct Exec { double time; uint64_t pass; uint32_t id; bool tracked = false; };
+// FORK: checkedView writes only after a settled automatic engine succeeds.
+// Read the stamp here, before the game advances its step counter.
+static bool tracked_view(uint32_t proc) {
+    return fork::hybrid::active() && fork::hybrid::step() && wwhd_t60_steps == 2 && !wwhd_t60_tick30 &&
+           ld16(proc + kProfName) == 0x1DC &&
+           wwhd_t60_latch_pending(0xCA600000u ^ (proc + 0x248), wwhd_t60_step_counter);
+}
 std::unordered_map<uint32_t, Exec> g_exec;  // converted processes: the time of their newest step
 // Whole-form actors whose execute on this pass's step was a picture step (decomp d/t60_whole.h)
 struct Picture { uint64_t pass; uint32_t id; };
@@ -537,7 +544,7 @@ void note_execute(uint32_t proc) {
         for (int i = 0; test[i]; i++)
             if (test[i] == prof) note_picture(proc);
     }
-    g_exec[proc] = {step_time(), g_pass, ld32(proc + kProcId)};
+    g_exec[proc] = {step_time(), g_pass, ld32(proc + kProcId), tracked_view(proc)};
     // FORK: request only at the frame boundary. The normal hold path draws
     // intermediate poses and releases automatically after the last climb tick.
     if (wwhd_t60_tick30 && proc == ld32(kPlayInfo + kPlayerPtr) && fork::wall_climb::on()) {
@@ -1049,7 +1056,8 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
     const bool stable = fork::motion::stable_camera() && g_rot_newest && !g_cam_frameend_nc && !g_cam_held_nc &&
                         fork::motion::stable_base(rot_manual_now(), h.rot_w > 0.0f || (fork::cam_release::on() && h.rel.tail),
                                                   mods::manual_camera_without_gesture());
-    const bool held = earlier && (stable || (!g_cam_frameend_nc && !turning) || (!shake.on && !h.steps.back().second.k.on &&
+    const bool held = earlier && (stable || (!g_cam_frameend_nc && !turning && !e->second.tracked) ||
+                                 (!e->second.tracked && !shake.on && !h.steps.back().second.k.on &&
                                                                        same_cam(h.steps.back().second.s, cur)));
     if (!held) hist::stamp(h.steps, time, CamStep{cur, shake});
     if (std::fabs(time - std::round(time)) <= hist::kEps) fork::cam_floor::frame_end(h.floor, time, cur);  // FORK

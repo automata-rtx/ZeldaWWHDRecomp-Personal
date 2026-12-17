@@ -1,12 +1,13 @@
 // Real guest layouts in synthetic memory. Compile the packet, hit and cut
 // paths against controlled overlap, item-table and effect services.
+#include "d/d_cc_s.h"
 #include "d/d_grass.h"
 #include "d/d_cc_mass_s.h"
 #include "d/fork_mass_blade.h"
 #include "d/fork_mass_plants.h"
+#include "d/fork_contact_server.h"
 #include "d/fork_grass.h"
-#include "SSystem/SComponent/c_cc_s.h"
-#include "d/fork_pickup_server.h"
+#include "pickup.inc"
 #include <cassert>
 #include <cstdio>
 #include <unordered_map>
@@ -100,6 +101,7 @@ R fixtureCall(u32,T* obj,Args...) {
 }
 constexpr float l_zero=0,l_one=1,l_cameraHeightMargin=20,l_zeroTolerance=3.814697265625e-06f;
 static int cameraChecks, corrections, bodyChecks;
+s32 dCcS::GetRank(u32) { std::abort(); } // one submitted body
 static MassObjectVtable* objectVtable(u32) { return at<MassObjectVtable>(0x18000); }
 static MassShape* shape(MassCollisionObj*) { std::abort(); }
 void massDivideCtor(MassDivideInfo*) {}
@@ -146,7 +148,7 @@ void arc() {
     manager->mFlag=massFlag::CAMERA_ENABLED;
     auto* body=at<MassCollisionObj>(0x13000);
     body->mCoSPrm=1;
-    body->mStts=at<MassStatus>(0x13100);
+    body->mStts=at<MassStatus>(0x13400);
     body->mStts->mp_actor=at<fopAc_ac_c>(0x14000);
     body->mStts->mp_actor->current.pos.x=5;
     manager->mMassObjs[1].mpObj=body;
@@ -172,6 +174,10 @@ void arc() {
         manager->mChkFlags=fork60::plants::flags();
         assert(!manager->Chk(pos,owner,hit) && !bodyChecks && !corrections && !cameraChecks);
         assert(!body->mStts->m_cc_move.x);
+        gabi::store<short>(0x14000+14,0xa8);
+        assert(!manager->Chk(pos,owner,hit) && bodyChecks==1 && !corrections && !cameraChecks);
+        assert(!hit->mpCoObj && !owner->get()); // No displacement reader.
+        bodyChecks=0;
         wwhd_t60_tick30=1;
         assert(fork60::mass::physicalPlant(19,1) && !fork60::mass::physicalPlant(1,1));
         ++wwhd_t60_step_counter;
@@ -182,9 +188,51 @@ void arc() {
         assert(manager->Chk(pos,owner,hit)==(restart ? 2u : 3u));
         assert(hit->mpAtObj.get()==(restart ? nullptr : edge) && hit->mpCoObj.get()==body);
         assert(bodyChecks==1 && corrections==1 && cameraChecks==1 && body->mStts->m_cc_move.x==2);
+        gabi::store<short>(0x14000+14,0);
         assert(!edge->mStts->m_cc_move.x && owner->get()==body->mStts->mp_actor.get());
         if (!restart) assert(sweep.cross(sweep.segment[0],[&]{ return gabi::load<float>(start+4)*.5f==1; }));
         assert(gabi::load<float>(start+4)==0);
+    }
+}
+// Feed the actual mass query into the displacement server. A two-unit
+// penetration must reach both the packet and the actor, exactly once.
+void trunk() {
+    namespace co = fork60::contact;
+    auto* scene=at<dCcS>(0x60000);
+    auto* manager=at<dCcMassS_MngNative>(0x11000);
+    auto* c=at<dCcD_Cyl>(0x13000);
+    auto* st=at<dCcD_Stts>(0x13400);
+    auto* owner=at<gptr<fopAc_ac_c>>(0x16000);
+    auto* hit=at<dCcMassS_HitInf>(0x16010);
+    auto* pos=at<cXyz>(0x16030);
+    const unsigned char ranks[11][11]{};
+    manager->mMassObjCount=1;
+    manager->mMassObjs[0].mpObj=at<MassCollisionObj>(0x13000);
+    manager->mChkFlags=1;
+    c->mCyl.mRadius=25; c->mCyl.mHeight=60;
+    for (auto kind : {co::Link,co::Moblin,co::Bokoblin}) for (bool live : {true,false}) {
+        wwhd_t60_step_counter+=4; wwhd_t60_tick30=0; wwhd_t60_first=1;
+        st->m_cc_move.set(0,0,0);
+        st->m_weight=kind==co::Link ? 120 : 200;
+        st->m_apid=11; gabi::store<unsigned>(0x14004,11);
+        gabi::store<short>(0x1400e,kind==co::Link ? 0xa8 : kind==co::Moblin ? 0xbc : 0xbd);
+        c->mObjCo.mSPrm=kind==co::Link ? 0x73 : 0x75;
+        scene->mObjCount=1; scene->mpObj[0]=c;
+        scene->mObjCoCount=kind==co::Bokoblin ? 0 : 1; scene->mpObjCo[0]=c;
+        co::extra(0x13400,0,0);
+        co::body(kind,c,st,&c->mCyl.mCenter,live);
+        co::solve(scene,ranks);
+        fork60::mass::sweep.prepare(manager);
+        assert(manager->Chk(pos,owner,hit)==(live ? 2u : 0u));
+        assert(!st->m_cc_move.x);
+        if (live) assert(hit->mCoHitLen==2 && gabi::ea(hit->mpCoObj.get())==0x13000 && owner->get()==st->mp_actor.get());
+        assert(!manager->Chk(pos,owner,hit)); // duplicate root
+        ++wwhd_t60_step_counter; wwhd_t60_tick30=1;
+        float whole[3]{};
+        assert(co::extra(0x13400,0,0,whole).x==float(live) && whole[0]==float(live));
+        co::close();
+        ++wwhd_t60_step_counter; wwhd_t60_tick30=0;
+        assert(co::extra(0x13400,0,0).x==float(live));
     }
 }
 void server() {
@@ -192,7 +240,7 @@ void server() {
         auto* c=at<cCcD_Obj>(actor+offset);
         auto* st=at<cCcD_Stts>(actor+0x80);
         c->mStts=st;
-        st->mp_actor=at<void>(actor);
+        st->mp_actor=at<fopAc_ac_c>(actor);
         st->m_apid=actor+1;
         gabi::store<unsigned>(actor+4,actor+1);
         gabi::store<short>(actor+14,profile);
@@ -274,6 +322,7 @@ int main() {
     assert(polls==1 && g.mAnimIdx==0);
     mode=1;
     arc();
+    trunk();
     server();
     std::puts("PASS grass contacts, cuts, recovery, blade segments, mass displacement and legacy control");
 }

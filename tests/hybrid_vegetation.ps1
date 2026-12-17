@@ -6,6 +6,10 @@ try {
     $out="build/hybrid-vegetation-$PID"
     New-Item -ItemType Directory -Path $out -Force | Out-Null
     $src='decomp/wwhd_src'
+    # The displacement server uses the derived collision view. The pickup
+    # server normally sees the base view of the same +0x10 attack word.
+    (Get-Content "$src/include/d/fork_pickup_server.h" -Raw).Replace('->mObjAt.mType','->mAtType') |
+        Set-Content "$out/pickup.inc"
     $grass=Get-Content "$src/d/d_grass.cpp" -Raw
     & {
         foreach ($name in 'dGrass_data_c::WorkAt','dGrass_data_c::hitCheck','dGrass_packet_c::calc','dGrass_packet_c::newAnm') {

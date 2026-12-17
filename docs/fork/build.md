@@ -15,7 +15,7 @@ and one development install. Set these variables to override the defaults.
 # First checkout or after pulling a new submodule pin
 git submodule update --init decomp
 
-# Initial build and subsequent runtime changes
+# Initial build and updates with the decomp changes committed
 bash tools/fork/build-windows.sh all
 bash tools/fork/setup-dev.sh
 ```
@@ -32,19 +32,32 @@ checkout and pins its HEAD. Between the two build commands, run
 to populate `data/decomp-src` from Git and verify its digest without a download.
 Push that commit before publishing the updated parent pointer.
 
-For **local testing with uncommitted game code**, build the same three runtime
-targets, then run `python -B tools/fork/local-package.py` from the repo root
-instead of the release package step. Run `bash tools/fork/setup-dev.sh`
-afterwards. This requires an existing dev install. It verifies a local source
-snapshot by content hash. Its pin has no download URL and cannot be distributed.
+For **local testing with uncommitted game code**, close the game and use the
+existing development install. From Git Bash at the repository root, run
+
+```bash
+test -f "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}/data/install.json" &&
+bash tools/fork/build-windows.sh runtime &&
+bash tools/fork/build-windows.sh decomp &&
+python -B tools/fork/local-package.py &&
+bash tools/fork/setup-dev.sh
+```
+
+`local-package.py` stages the game sources, including new non-ignored
+headers, under `data/decomp-src`. Its content hash pins the SDK locally.
+The launcher's version uses the parent Git commit and can stay the same
+across edits. Match the source revision printed by packaging to setup's
+revision and check that the repair finished building `data/bin/wwhd-decomp.exe`.
+The local SDK has no download URL and cannot be distributed.
 
 ## Incremental builds
 
 `setup-dev.sh` enables `WWHD_FORK_DECL_CACHE=1`. The per-unit declaration
 cache lives in `data/decomp-cache/decl-db`. `WWHD_DECOMP_BUILD_CACHE_MB`
 defaults to 1024 in this script. Shared header changes can still invalidate
-many units. Generation, rule analysis and linking still run. Local packages
-omit the shader template, so new shaders can compile during play.
+many units. Generation, declaration checks, rule analysis and linking can
+still take time even when translation reuses the installed game code.
+Local packages omit the shader template, so new shaders can compile during play.
 
 ## Checks without gameplay
 

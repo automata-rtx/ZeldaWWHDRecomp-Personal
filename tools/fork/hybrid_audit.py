@@ -62,7 +62,6 @@ def profiles(header):
 
 # Profile numbers from include/true60.h. The list grants eligibility, not
 # per-step logic: e.g. the switch executes through t60w::Guard.
-GUARD = (r"^\s*t60w::Guard<[^;]+>\s+t60g\([^;]+;", r"^\s*if\s*\(t60g\.skip\)\s*return\s+(?:true|TRUE|1);")
 ACTOR = "d/actor/d_a_"
 SCHEDULE = [
     (None, "f_ap/f_ap_game.cpp", "fapGm_Execute",
@@ -100,7 +99,20 @@ DECISIONS = [
      r"WIND_WAKER_CONDUCT", r"tactMusic", r"dComIfGs_onSwitch"),
     (0x136, ACTOR + "swattack.cpp", "daSwAt_c::_execute", r"hybridPuzzle::pair", r"ChkAtType", r"dComIfGs_onSwitch"),
     (0x1C3, ACTOR + "swhit0.cpp", "daSwhit0_Execute", r"hybridPuzzle::clockFor", r"hybridPuzzle::actionDue", r"actionOffWait", r"actionOnTimer"),
-    (0xBE, ACTOR + "st.cpp", "daSt_Execute", *GUARD, r"damage_check\("),
+    (0xBE, ACTOR + "st.cpp", "daSt_Execute", r"if\s*\(t60g\.skip\)", r"hybrid::midpoint\(",
+     r"hybrid::closing\(", r"St_move\(", r"damage_check\("),
+    (0xD7, ACTOR + "ki_execute.cpp", "daKi_Execute", r"ki_begin_flight\(", r"ki_finish_flight\(", r"ki_take_hit\("),
+    (0xA8, ACTOR + "player_main_07.cpp", "daPy_lk_c::procBtJump", r"changeLandProc\(",
+     r"hybridLink::battleCount\(", r"hybridLink::battleThreshold\(", r"procBtJumpCut_init\("),
+    (0x16F, ACTOR + "npc_md_exec.cpp", "daNpc_Md_c::execute", r"md_freeMove\(",
+     r"hybridCompanion::correct<true>\(", r"hybridCompanion::dispatchFor\("),
+    (0x14E, ACTOR + "npc_cb1_exec.cpp", "daNpc_Cb1_c::execute", r"cb1_freeMove\(",
+     r"hybridCompanion::correct<false>\(", r"hybridCompanion::dispatchFor\("),
+    (0x5B, ACTOR + "mflft.cpp", "daMflft_Execute", r"physical\.midpoint\(", r"mflftHalf\(", r"dBgW_Move\("),
+    (0x5C, ACTOR + "klft.cpp", "daKlft_Execute", r"physical\.midpoint\(", r"klftHalf\("),
+    (0x5D, ACTOR + "icelift.cpp", "daIlift_c::_execute", r"physical\.midpoint\(", r"iceHalf\(", r"moveBgW\("),
+    (0x1C, ACTOR + "obj_swheavy.cpp", "daObjSwheavy::Act_c::_execute", r"plateClock\(", r"clock->advance\("),
+    (0x1E, ACTOR + "obj_swlight.cpp", "Act_c::_execute", r"lightClock\(", r"mode_proc\["),
     (0xBD, ACTOR + "bk_exec.cpp", "daBk_Execute", r"bk_t60_calc_restore", r"damage_check\(",
      r"bk_t60_note_before_move", r"Bk_move\("),
     (0xBC, ACTOR + "mo2_exec.cpp", "daMo2_Execute", r"damage_check\(", r"mo2_t60_note_before_move", r"Mo2_move\("),

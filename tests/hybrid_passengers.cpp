@@ -167,7 +167,9 @@ void attachments() {
     carrierProfile=0x39;
     auto& bg=world.mesh;
     world.m_chk_element[9]={500,3,{&bg}};
+    for (short carrier : {0x39,0x5B,0x5C,0x5D})
     for (int profile : {0xA9,0x1D8}) for(int closing : {0,1}) {
+        carrierProfile=carrier;
         passengerMotion.reset(9);
         rider=profile;
         bg={9,0};
@@ -309,7 +311,7 @@ int main() {
         }
     }
     extern short carrierProfile;
-    for(short profile : {0x39,0x44,0x6F,0x78,0x7B,0x200}) {
+    for(short profile : {0x39,0x44,0x5B,0x5C,0x5D,0x6F,0x78,0x7B,0x200}) {
         carrierProfile=profile;
         ride(4,500,3,55);
         ++frame;

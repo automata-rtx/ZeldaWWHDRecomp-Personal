@@ -1,6 +1,18 @@
 // Offline player branches, J3D playback and the optional mod's execute tail.
 #include "d/actor/d_a_player_main_06.h"
+#include "d/actor/d_a_player_main_03.h"
+#include "d/actor/d_a_player_main_04b.h"
+#include "d/actor/d_a_player_frontwall_t60.h"
+#include "d/actor/d_a_player_contact_hybrid.h"
+#include "d/actor/d_a_player_terrain_hybrid.h"
+struct WallBg { cM3dGPla* GetTriPla(u16, u16); };
+static WallBg wallBg;
+namespace gabi {
+template<class R> R call(u32, WallBg*, cBgS_PolyInfo*);
+}
+#define dComIfG_Bgsp() (&wallBg)
 #include "d/actor/d_a_player_climb_hybrid.h"
+#undef dComIfG_Bgsp
 #include "d/actor/d_a_player_climb_t60.h"
 #include "d/actor/d_a_player_posadd_t60.h"
 #include "j3d_animation_t60.h"
@@ -23,7 +35,9 @@ extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" void gmem_stack_fresh(u32 ea, u32 n, u32) { std::memset(ppc_ptr(ea), 0, n); }
 extern "C" void wwhd_t60_latch_set(u32 key, u32 stamp) { latches[key] = stamp; }
 extern "C" int wwhd_t60_latch_pending(u32 key, u32 stamp) {
-    return latches.contains(key) && latches.at(key) == stamp;
+    if (latches.contains(key) && latches.at(key) == stamp) return true;
+    latches.erase(key);
+    return false;
 }
 static void step(unsigned half, unsigned hybrid = 1, unsigned n = 2, bool held = false) {
     mode = hybrid;
@@ -40,10 +54,27 @@ static void step(unsigned half, unsigned hybrid = 1, unsigned n = 2, bool held =
 
 constexpr u32 linkEA = 0x10000000, plane = linkEA + 0x9000, previous = plane + 256, root = previous + 256;
 static daPy_lk_c* p;
-struct Playback : J3DFrameCtrl { void update(); };
+struct Playback : J3DFrameCtrl { void update(); s32 pass(float); };
 constexpr float l_frameEpsilon = .001f;
 static double J3DFrameCtrl_fmod(double x, double y) { return std::fmod(x, y); }
 #include "play.inc"
+#include "pass.inc"
+extern "C" void decomp_lcall(Cpu*, u32, u32, uint64_t*) { std::abort(); }
+void gmem_call(Cpu* c, u32 addr, int, int, int) {
+    assert(addr == 0x027F2BF8);
+    c->r[3] = gabi::at<Playback>(c->r[3])->pass(c->f[1].ps0);
+}
+namespace gabi {
+template<class R=void> R call(u32 fn, J3DFrameCtrl* fc) {
+    assert(fn == 0x027F2FC4);
+    static_cast<Playback*>(fc)->update();
+}
+template<class R> R call(u32 fn, J3DFrameCtrl* fc, float frame) {
+    assert(fn == 0x027F2BF8);
+    return static_cast<Playback*>(fc)->pass(frame);
+}
+}
+#include "d/actor/d_a_player_anm_t60.h"
 static void play(J3DFrameCtrl& fc, int slot) {
     assert(!lkT60_anmSetPending(gabi::ea(&fc)));
     const auto put = lkT60_rateHoldBegin(&fc, slot);
@@ -60,7 +91,16 @@ struct World {
     float rayY = 0;
     unsigned face = 0, tread = 0, reports = 0;
     bool held = false, turned = false;
+    int actions = 0, waist = 0, prompts = 0;
 } w;
+cM3dGPla* WallBg::GetTriPla(u16, u16) { return gabi::at<cM3dGPla>(plane); }
+namespace gabi {
+template<class R> R call(u32 fn, WallBg*, cBgS_PolyInfo* poly) {
+    if (fn == 0x02008254) return w.safe;
+    assert(fn == 0x024EEABC);
+    return w.moving || poly->mBgIndex != 0;
+}
+}
 
 // Run the BG export and real rider history. Only the world lookup,
 // scheduling inputs and native TransPos callback are synthetic.
@@ -133,6 +173,7 @@ static bool line(cXyz* a, cXyz* b) {
     assert(a->y == b->y);
     const float from = w.turned ? a->x : a->z, to = w.turned ? b->x : b->z;
     if (to - from == 100) { ++w.rays; w.rayY = a->y; }
+    if (to - from == 80) ++w.waist;
     playerMoveLineCross(p).z = w.turned ? float(a->z) : 20.5f;
     playerMoveLineCross(p).x = w.turned ? 20.5f : float(a->x);
     return w.wall && from < 20.5f && to >= 20.5f && a->y < (w.edge ? w.edge : w.lip);
@@ -148,18 +189,20 @@ double playerMoveGroundCross(dBgS*, dBgS_GndChk* q) {
 void daPy_lk_c::checkBgCorrectClimbMove(cXyz*, cXyz*) {}
 void daPy_lk_c::setClimbShapeOffset() {}
 void daPy_lk_c::setLadderFootSe() { ++w.feet; }
-void daPy_lk_c::changeClimbMoveProc(int) { std::abort(); }
 float daPy_lk_c::getLadderMoveAnmSpeed() { return 1; }
 float daPy_lk_c::getClimbMoveAnmSpeed() { return 1; }
 BOOL daPy_lk_c::procFall_init(int, float) { ++w.falls; mCurProc = 0x27; return true; }
 BOOL daPy_lk_c::commonProcInit(int proc) {
-    assert(proc == 0x30);
+    mFrontWallTimer = 0;
     lkT60_procEntered(gabi::ea(&mCurProc));
+    if (proc != 0x30) { ++w.actions; mCurProc = proc; return true; }
     ++w.starts; mCurProc = proc; mRootMoveMode = 11;
     return true;
 }
 BOOL daPy_lk_c::setSingleMoveAnime(int anm, float rate, float start, int end, float) {
-    assert(anm == player_move::ANM_VJMPCL && end == 24 && start == 0 && rate == .75f);
+    if (mCurProc == 0x30)
+        assert(anm == player_move::ANM_VJMPCL && end == 24 && start == 0 && rate == .75f);
+    if (end == -1) end = mCurProc == 0x3d ? 12 : 46; // synthetic track lengths
     for (auto* fc : {&mFrameCtrlUnder[0], &mFrameCtrlUpper[0]}) {
         fc->setRate(rate); fc->setFrame(start); fc->setEnd(end);
         lkT60_markAnmSet(gabi::ea(fc));
@@ -194,7 +237,7 @@ static float cosine(int a) { return std::abs(a) == 0x4000 ? 0.f : a == 0 ? 1.f :
 #define cM_scos(a) cosine(a)
 #define playerDemoVoiceStart(...) (++w.voices)
 #define dComIfGp_setPlayerStatus0(...) ((void)0)
-#define dComIfGp_setDoStatus(...) ((void)0)
+#define dComIfGp_setDoStatus(status) (w.prompts += ((status) == player_move::dActStts_LET_GO_e))
 static void difference(const cXyz* a, cXyz* b, const cXyz* c) {
     b->x = a->x - c->x; b->y = a->y - c->y; b->z = a->z - c->z;
 }
@@ -202,14 +245,16 @@ static void difference(const cXyz* a, cXyz* b, const cXyz* c) {
 #define std_sqrtf(v) std::sqrt(v)
 #define PSVECSquareMag(v) ((v)->x * (v)->x)
 #include "climb.inc"
+#include "hybrid_climb_wall.h"
 
 // Supply the blended track sample, then execute posMove's root addition.
-static float delta, lateral;
+static float delta, lateral, forward;
 void daPy_lk_c::posMove() {
     gabi::Local<cXyz> start;
     start->copy(mPrevRootTrans);
     mPrevRootTrans.x = mPrevRootTrans.x + lateral;
     mPrevRootTrans.y = mPrevRootTrans.y + delta;
+    mPrevRootTrans.z = mPrevRootTrans.z + forward;
     lkT60_rootStart(start->x, start->y, start->z);
     // Zero speed and push on the wall. Still run the real closing add,
     // which can otherwise remove a previous half's root on a transition.
@@ -257,11 +302,13 @@ static void body() {
     p->mRootMoveMode = 0; // execute clears the previous stroke before dispatch
     play(p->mFrameCtrlUnder[0], 0);
     lkT60_procOpen(gabi::ea(&p->mCurProc));
-    if (p->mCurProc == 0x40) p->procClimbMoveSide();
+    if (p->mCurProc == 0x3d) p->procClimbUpStart();
+    else if (p->mCurProc == 0x3e) p->procClimbDownStart();
+    else if (p->mCurProc == 0x40) p->procClimbMoveSide();
     else p->procClimbMoveUpDown();
 }
-static void move(float dy, float dx = 0) {
-    delta = dy; lateral = dx;
+static void move(float dy, float dx = 0, float dz = 0) {
+    delta = dy; lateral = dx; forward = dz;
     p->posMove();
     hybridClimb::afterMove(p);
     hybridClimb::afterMove(p); // consumes at most once
@@ -433,6 +480,213 @@ static void grab(unsigned slot, int action = 0x3f) {
     p->mCurProc = action;
     hybridClimb::afterMove(p);
     assert(!slot || hybridClimb::ride.owns(p));
+}
+
+static void startMotion(int action, unsigned slot, bool late) {
+    reset(6);
+    step(1); step(2);
+    assert(!hybridClimb::beforeCarry(p));
+    polygon(playerDemoPolyInfo(p), w.face = slot);
+    p->mEquipItem = player04b::daPyItem_NONE_e;
+    p->m352C = -32768;
+    p->m3724.z = 20.5f;
+    const bool up = action == 0x3d;
+    if (up) assert(p->procClimbUpStart_init());
+    else {
+        p->current.pos.z = 20.5f;
+        p->current.pos.y = 20;
+        assert(p->procClimbDownStart_init(-32768));
+        // Already at this transform. A second correction would pay it twice.
+        assert(p->procClimbDownStart());
+    }
+    assert(p->mCurProc == action && w.actions == 1 && !w.carries);
+    hybridClimb::afterMove(p);
+    assert(hybridClimb::checked(p) && !heldNext());
+    auto& fc = p->mFrameCtrlUnder[0];
+    assert(fc.getFrame() == (up ? 0 : 30) && fc.getRate() == (up ? 1.f : 1.3f));
+    // Synthetic tracks rise/fall by 4 per original interval, with a
+    // lateral offset of 2. Descent clears the lip before the waist ray.
+    const int stop = up ? 24 : 25; // ceil(2*(end-start)/rate)
+    float base = up ? 0 : 30, rate = up ? 1 : 1.3f;
+    if (slot && late) translate(1,3,1);
+    for (int i = 1; i <= stop+2; ++i) {
+        step(1 + (i-1)%2);
+        if (slot && !late) translate(1,3*i,i);
+        p->mItemTrigger = i == stop-1 || i == stop+2;
+        body();
+        const bool released = i == stop+2;
+        // Original checkPass examines [frame,frame+rate) after playback.
+        // Down begins at 30, so the 26 cue has already passed.
+        assert(w.feet == (up ? (i >= 18)+(i >= stop) : (i >= 8)+(i >= 20)));
+        assert(w.falls == released && w.prompts == std::max(0,i-stop+1));
+        const float expected = base + rate * (i%2 ? .5f : 1.f);
+        if (!(i%2)) base = expected;
+        assert(fc.getFrame() == (i >= stop ? (up ? 12 : 46)-l_frameEpsilon : expected));
+        assert(fc.getRate() == (i >= stop ? 0 : rate));
+        assert(w.waist == (up ? i : std::max(0,i-stop+1)));
+        const int n = std::min(i,stop);
+        move(i > stop ? 0 : up ? 2 : -2, i <= stop, up ? (i <= stop ? 1 : 0) : (i < stop ? -2 : 0));
+        assert(p->current.pos.x == n + (slot ? 3*i : 0));
+        assert(p->current.pos.y == (up ? 2 : -2)*n + (slot ? i : 0));
+        // A static face anchors the up track once per original interval.
+        const float z = up ? (i <= stop ? (i%2 ? 1 : 2) : 0) : (i < stop ? 55.5f - 2*i : 0);
+        assert(p->current.pos.z == z);
+        assert(w.carries == (slot ? i : 0) && w.actions == 1);
+        if (!released) assert(hybridClimb::checked(p) && !heldNext());
+        if (slot && late) translate(1,3*(i+1),i+1);
+    }
+    assert(p->mCurProc == 0x27 && w.feet == 2 && !hybridClimb::ride.player);
+}
+
+static void qualification(int action) {
+    for (int phase : {1,2}) {
+        reset(); step(2);
+        p->mProcVar6 = 1;
+        p->mStickDistance = 1;
+        grab(1,action);
+        auto& fc = p->mFrameCtrlUnder[0];
+        fc.setFrame(phase == 1 ? 23.5f : 23.f);
+        for (int i = 1; i <= phase; ++i) {
+            step(i); translate(1,2*i,i);
+            body(); move(0);
+            assert(p->mCurProc == (i == phase ? 0x3f : action));
+            assert(w.actions == (i == phase) && w.carries == i && !w.falls);
+        }
+        assert(fc.getFrame() == 0 && p->mProcVar0 == 1);
+        step(3-phase);
+        p->mItemTrigger = 1;
+        if (phase == 1) {
+            assert(!lkT60_procEnteredThisFrame(gabi::ea(&p->mCurProc)));
+            assert(lkT60_anmSetPending(gabi::ea(&fc)));
+            assert(hybridClimb::beforeCarry(p));
+            p->procClimbMoveUpDown();
+        } else body();
+        move(0);
+        assert(w.falls == 1 && w.actions == 1 && !hybridClimb::ride.player);
+    }
+    for (int test = 0; test <= 8; ++test) {
+        reset(6); step(1); step(2);
+        p->mProcVar6 = test != 0;
+        if (test == 1) w.safe = false;
+        if (test == 2) w.moving = true;
+        if (test == 3) gabi::at<cM3dGPla>(plane)->mNormal.y = .051f;
+        if (test == 4) p->mDemo.mDemoType = 1;
+        if (test == 5) p->setNoResetFlg1(0x02000000);
+        if (test == 6) step(2,0);
+        grab(0,action);
+        if (test == 7) step(2); // stale evidence
+        if (test == 8) gabi::store<u32>(linkEA+4,0); // reused address
+        assert(heldNext());
+    }
+    for (int phase : {1,2}) {
+        reset(); step(2);
+        p->mProcVar6 = 1;
+        grab(1,action);
+        for (int k = 1; k <= phase; ++k) {
+            step(k);
+            if (k == phase) gabi::store<u32>(actor(1)+4,81);
+            body(); move(0);
+            assert(w.falls == (k == phase));
+        }
+        assert(!hybridClimb::ride.player);
+    }
+}
+
+static void approach(int type, bool extended) {
+    reset(6);
+    p->mAcch.m_flags = dBgS_Acch::WALL_HIT;
+    p->mAcchCir[0].m_wall_r = 35;
+    p->mFrontWallType = type;
+    p->mStickDistance = 1;
+    p->m3724.y = w.lip = type == 6 ? 51 : type == 7 ? 85 : type == 8 ? 120 : 150;
+    p->m3724.z = 35;
+    p->setResetFlg0(extended ? 8 : 0);
+    p->gravity = -3;
+    p->maxFallSpeed = -50;
+}
+
+static void poll(int phase, bool fresh = true) {
+    if (phase == 1) { step(1); return; }
+    hybridLink::Terrain sample{};
+    if (!t60::first_step()) step(1);
+    sample.checked(p,lkT60_frameTag(),p->mAcch.m_flags,0,false);
+    step(2);
+    if (fresh) assert(sample.take(p,lkT60_frameTag()));
+}
+
+static void jumpArc() {
+    // 51-unit step, 45 units clearance, g=-3. All values on this arc
+    // are exact binary fractions, including the half-interval samples.
+    assert(p->speed.y == 24 && p->mNormalSpeed == 5 && p->mProcVar6 == 2);
+    assert(w.voices == 1);
+    lkT60_posAddReset();
+    if (!t60::first_step()) hybridLink::remainder.begin(p);
+    for (int i = 1; i <= 32; ++i) {
+        if (i > 1) step(t60::first_step() ? 2 : 1);
+        p->posMoveFromFootPos();
+        const double t = .5*i;
+        assert(p->speed.y == 24-3*t && p->current.pos.y == 24*t-1.5*t*(t+1));
+        assert(w.voices == 1 && w.actions == 1);
+    }
+}
+
+static void delays(int phase) {
+    approach(6,false);
+    for (int i = 0; i <= 8; ++i) {
+        poll(1+(phase-1+i)%2, i != 8);
+        assert(bool(p->changeFrontWallTypeProc()) == (i == 8 && phase == 1));
+    }
+    if (phase == 2) {
+        assert(!w.actions && p->mFrontWallTimer == 4); // stale closing hit
+        poll(1);
+        assert(p->changeFrontWallTypeProc() && w.actions == 1);
+    }
+    for (int type : {6,7,8,9}) for (bool extended : {false,true}) {
+        approach(type,extended);
+        const int deadline = type == 6 ? 8 : extended ? 28 : 14;
+        for (int i = 0; i <= deadline; ++i) {
+            poll(1+(phase-1+i)%2);
+            assert(bool(p->changeFrontWallTypeProc()) == (i == deadline));
+            assert(w.actions == (i == deadline));
+            if (i != deadline) {
+                assert(p->mFrontWallTimer == 1+i/2);
+                assert(!p->changeFrontWallTypeProc()); // repeated query
+                assert(p->mFrontWallTimer == 1+i/2 && !w.actions);
+            }
+        }
+        assert(!p->mFrontWallTimer && p->mCurProc == (type == 6 ? 0x29 : type == 7 ? 0x31 : 0x2a));
+        if (type == 6) jumpArc();
+        if (type == 7) assert(p->current.pos.y == 85 && p->current.pos.z == 33.5f);
+        if (type >= 8) assert(p->mProcVar6 == (type == 9) && p->speed.y == 0);
+    }
+    for (int reason = 0; reason < 7; ++reason) {
+        approach(7,false);
+        for (int i = 0; i <= 14; ++i) {
+            poll(1+(phase-1+i)%2);
+            if (i == 14) {
+                if (reason == 0) p->mStickDistance = .05f;
+                if (reason == 1) p->mAcch.m_flags = 0;
+                if (reason == 2) p->mFrontWallType = 2;
+                if (reason == 3) p->setNoResetFlg1(0x02000000);
+                if (reason == 4) w.floor = false;
+                if (reason == 5) p->m3724.z = 55.125f;
+                if (reason == 6) gabi::store<u32>(linkEA+4,555);
+            }
+            assert(!p->changeFrontWallTypeProc() && !w.actions);
+        }
+        p->mStickDistance = 1;
+        p->mAcch.m_flags = dBgS_Acch::WALL_HIT;
+        p->mFrontWallType = 7;
+        p->setNoResetFlg1(0);
+        p->m3724.z = 55;
+        w.floor = true;
+        const int remaining = reason == 4 || reason == 5 ? 1 : reason == 6 ? 14 : 15;
+        for (int j = 1; j <= remaining; ++j) {
+            poll(1+(phase-1+j)%2);
+            assert(bool(p->changeFrontWallTypeProc()) == (j == remaining));
+        }
+        assert(w.actions == 1 && p->current.pos.z == 53.5f);
+    }
 }
 
 static void travel() {
@@ -750,7 +1004,14 @@ int main() {
     sustained();
     strokeEnd();
     travel();
+    for (int action : {0x3d,0x3e}) {
+        startMotion(action,0,false);
+        startMotion(action,1,false);
+        startMotion(action,1,true);
+        qualification(action);
+    }
     for (int phase : {1,2}) {
+        delays(phase);
         crossing(phase); controls(phase);
         movingLip(phase,1,1);
         movingLip(phase,1,2);
@@ -759,5 +1020,5 @@ int main() {
         changes(phase);
     }
     mod::test();
-    std::puts("Hybrid climb, moving walls and lips, release, pull-up and stamina passed");
+    std::puts("Hybrid climb starts, wall delays, jump arc, moving walls and lips, release, pull-up and stamina passed");
 }

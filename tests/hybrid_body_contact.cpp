@@ -776,6 +776,182 @@ static void interruptedWriters() {
         run(scenario == 0 ? 4 : 0);
     }
 }
+static void companions() {
+    // Medli (Earth Temple) and Makar use rank 9. Against rank 7,
+    // the original weight split assigns the entire shift to the enemy.
+    rank_tbl[7][9]=100;
+    rank_tbl[9][7]=0;
+    for (float radius : {20.f,30.f}) for (Kind k : {Moblin,Bokoblin})
+    for (bool first : {true,false}) for (float depth : {4.f,-.25f}) {
+        fresh();
+        Actor player(0,Companion,0), enemy(1,k,radius+55-depth);
+        player.st->m_weight=0xfe;
+        player.c->mCyl.mRadius=radius;
+        player.c->mCyl.mHeight=60;
+        player.c->mObjTg.mSPrm=5;
+        CHECK(player.c->mObjCo.mSPrm==0x75 && s->GetRank(player.st->m_weight)==9);
+        if (first) {player.start();enemy.start();}
+        else {enemy.start();player.start();}
+        finish();
+        const float half=depth>0 ? depth/2 : 0;
+        check(player.move()); check(enemy.move(),half);
+        // Closing overlap only owes the tail. No duplicate native push.
+        enemy.c->mCyl.mCenter.x+=half;
+        collide(player,enemy);
+        check(player.raw()); check(enemy.raw());
+        close(); phase(false);
+        check(enemy.move(),half); check(player.move());
+    }
+}
+
+static void plants() {
+    fresh();
+    Actor a(0,Link,0);
+    auto push = [&](unsigned root, float x, float z = 0) {
+        XZ v{x,z};
+        wwhd_fork_plant(gabi::ea(a.st),gabi::ea(a.c),root,&v);
+        return v;
+    };
+    a.start();
+    solve(s, rank_tbl);
+    push(1,8); // Eight units inside a trunk. Second probe is a duplicate.
+    push(1,8);
+    phase(true);
+    check(a.move(),4);
+    check(a.move());
+    close();
+    check(push(1,4)); // Four units left. Tail pays exactly that.
+    check(push(2,6),6); // Different plant, same normal.
+    phase(false);
+    check(a.move({3,0}),4);
+    a.publish();
+    solve(s,rank_tbl);
+    push(2,3); // The other three units are already queued by native Co.
+    push(3,0,10);
+    phase(true);
+    check(a.move({3,0}),0,5);
+    close();
+    check(push(3,0,-2),0,-2); // Crossed to the opposite side.
+    phase(false);
+    check(a.move({0,-1}),0,5);
+    for (int control = 0; control < 5; ++control) {
+        fresh();
+        a.start();
+        if (!control) a.c->mObjTg.mRPrm = 1;
+        solve(s,rank_tbl);
+        push(1,8);
+        if (control==1) held = a.st->m_apid;
+        if (control==2) a.st->m_apid = 78;
+        phase(true,control==3 ? 3 : 1);
+        check(a.move(),control==4 ? 4 : 0);
+        if (control==4) held = a.st->m_apid;
+        close();
+        held=0;
+        a.c->mObjTg.mRPrm = 0;
+        a.st->m_apid = 11;
+        phase(false);
+        check(a.move());
+    }
+}
+// Real masks and weights. No attack/target callbacks participate.
+static dCcD_Sph* ball(Actor& actor, unsigned index, float x, float y, float radius) {
+    auto* c = gabi::at<dCcD_Sph>(0x9000+index*0x200);
+    c->mStts = actor.st;
+    c->mObjCo.mSPrm = actor.kind==Keese ? 0x25 : 0x75;
+    c->mObjAt.mRPrm = c->mObjTg.mRPrm = 0;
+    c->mSph.mCenter.set(x,y,0);
+    c->mSph.mRadius=radius;
+    actor.st->m_weight=50;
+    sphere(actor.kind,c,actor.st,&c->mSph.mCenter,radius);
+    return c;
+}
+static void spheres() {
+    rank_tbl[3][3]=50;
+    rank_tbl[3][5]=90;
+    rank_tbl[3][7]=100;
+    // Two airborne bodies separated by 12 horizontally and 16 vertically.
+    // Spatial distance 20, overlap 8, equal rank. Neither moves in Y.
+    for (bool reverse : {false,true}) {
+        fresh();
+        Actor a(0,Keese,0), b(1,Keese,12);
+        check((reverse ? b : a).move());
+        check((reverse ? a : b).move());
+        auto* p=ball(a,0,0,0,14);
+        auto* q=ball(b,1,12,16,14);
+        finish();
+        check(a.move(),-2); check(b.move(),2);
+        CHECK(p->mSph.mCenter.x==0 && q->mSph.mCenter.x==12);
+        // One participant's next native sample is reversed in order.
+        // The two unpaid shares total four. With depth six, pay only two.
+        s->SetPosCorrect(q,&q->mSph.mCenter,p,&p->mSph.mCenter,6.f);
+        check(a.raw(),-1); check(b.raw(),1);
+        close(); phase(false);
+        check(a.move({-.5f,0}),-2); check(b.move({.5f,0}),2);
+        check(a.move()); check(b.move());
+    }
+    // A shared status does not merge seven separate joint centers. Use the
+    // native sequential correction as an independent reference, including
+    // each previous displacement of Link, before charging either half.
+    for (bool reverse : {false,true}) {
+        fresh();
+        Actor link(0,Link,0), st(1,Skeleton,0);
+        if (!reverse) link.start();
+        float ref=0;
+        for (unsigned i=0;i<7;++i) {
+            float x=39.f+i, y=i==0?150.f:60.f;
+            auto* joint=ball(st,i,x,y,25);
+            sphere(Skeleton,joint,st.st,&joint->mSph.mCenter,25);
+            if (y<=125 && x-ref<50) ref-=.1f*(50-(x-ref));
+        }
+        if (reverse) link.start();
+        finish();
+        CHECK(ref<0 && calls==0);
+        check(link.move(),ref/2); check(st.raw());
+        close(); phase(false);
+        check(link.move(),ref/2);
+        check(st.raw());
+    }
+    // The skeleton's 90% is never applied by its movement. With a ten-unit
+    // overlap Link owes one unit and spends half before the native close.
+    // A closing six-unit overlap calls for .6 total, only .1 more.
+    for (bool reverse : {false,true}) {
+        fresh();
+        Actor link(0,Link,0), st(1,Skeleton,0);
+        link.start();
+        auto* p=ball(st,0,40,60,25);
+        finish();
+        check(link.move(),-.5f);
+        if (reverse) s->SetPosCorrect(p,&p->mSph.mCenter,link.c,&link.c->mCyl.mCenter,6.f);
+        else s->SetPosCorrect(link.c,&link.c->mCyl.mCenter,p,&p->mSph.mCenter,6.f);
+        check(link.raw(),-.1f);
+        close(); phase(false);
+        check(link.move({-.05f,0}),-.5f);
+    }
+    for (int control=0;control<8;++control) {
+        fresh();
+        Actor a(0,control==0 ? Link : Bokoblin,0), b(1,Keese,0);
+        a.start(); check(b.move());
+        auto* sphere=ball(b,0,65,control==1 ? 121 : 120,20);
+        if (control==2) sphere->mObjCo.mSPrm=0x125;
+        if (control==3) sphere->mObjTg.mRPrm=1;
+        if (control==4) held=b.st->m_apid;
+        finish();
+        if (control==5) ++b.st->m_apid;
+        if (control==6) sphere->mStts=nullptr;
+        check(a.move()); check(b.move(),control==7 ? 5 : 0);
+        held=0;
+    }
+    // Link is outside the Keese collision group even at point blank.
+    fresh(); Actor link(0,Link,0), bat(1,Keese,0);
+    link.start(); check(bat.move()); ball(bat,0,5,60,80);
+    finish(); check(link.move()); check(bat.move());
+    for (unsigned mode : {0u,2u}) {
+        fresh(); owner=mode;
+        ball(bat,0,1,0,80);
+        CHECK(server->step!=t60_step_counter());
+    }
+    owner=1;
+}
 int main() {
     SetErrorMode(3);
     CHECK(VirtualAlloc(PPC_MEM_BASE,0x80000,0x3000,4) == PPC_MEM_BASE);
@@ -798,5 +974,8 @@ int main() {
     writers();
     cancellation();
     interruptedWriters();
+    plants();
+    companions();
+    spheres();
     std::puts("Hybrid body contact passed");
 }

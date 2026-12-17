@@ -50,6 +50,10 @@ std::optional<Sample> live(const Observation&) {
 }
 } // namespace fork::hybrid_camera
 namespace t60::draw {
+uint32_t wwhd_t60_steps=2,wwhd_t60_tick30,wwhd_t60_step_counter,checkedKey,checkedStamp;
+constexpr uint32_t kProfName=0xe;
+uint16_t ld16(uint32_t p){return p==cam+kProfName?0x1dc:0;}
+bool wwhd_t60_latch_pending(uint32_t key,uint32_t stamp){return key==checkedKey && stamp==checkedStamp;}
 constexpr bool g_rot_newest = true, g_cam_held_nc = false, g_cam_frameend_nc = false;
 constexpr uint32_t kProcId = 4, kLegPlayer = 0x5B34;
 uint64_t g_pass;
@@ -111,7 +115,9 @@ static CamState render(double t, double world, CamState cur, Tag tag, float stic
     if (hy::step()) {
         t60::stamp = t;
         ++t60::tick;
-        draw::g_exec[cam] = {t, draw::g_pass, 1};
+        draw::wwhd_t60_tick30 = std::floor(t)==t;
+        ++draw::wwhd_t60_step_counter;
+        draw::g_exec[cam] = {t, draw::g_pass, 1,draw::tracked_view(cam)};
         wwhd_t60_pad.stick[2] = stick;
         mods::frame = int(t);
         if (tag == Tag::orbit) mods::lastManual = mods::frame;
@@ -321,11 +327,26 @@ static void cut(bool warp) {
     }
 }
 
+static void automaticView() {
+    for(int k : {0,1,2,3}) {
+        reset(120,k==3 ? 2 : 0);
+        render(1,1,pose(1),Tag::missing,0);
+        draw::checkedKey = (0xCA600000u ^ (cam+0x248)) + (k==2);
+        draw::checkedStamp = draw::wwhd_t60_step_counter + (k!=1);
+        const auto actual=render(1.5,1.5,pose(1.5),Tag::missing,0);
+        check(draw::same_cam(actual,pose(k==0?1.5:1)), "automatic midpoint eligibility");
+        render(2,1.5,pose(2),Tag::missing,0);
+        check((draw::g_cams.at(cam).steps.size()==3)==(k==0),"automatic midpoint history");
+    }
+    draw::checkedKey=0;
+}
+
 int main() {
     _putenv_s("WWHD_FORK_MOTION_LOG", "");
     _putenv_s("WWHD_FORK_CAM_RELEASE", "1");
     _putenv_s("WWHD_FORK_CAM_BASE", "1");
     _putenv_s("WWHD_FORK_CAM_SMOOTH", "1");
+    automaticView();
     steady("True", Tag::orbit, 60, 2);
     steady("True", Tag::orbit, 120, 4);
     steady("Hybrid missing", Tag::missing, 120);

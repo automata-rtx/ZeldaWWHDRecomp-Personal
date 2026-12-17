@@ -4,6 +4,12 @@
 
 Fixture passes cover the named contracts. Projectile original and legacy scheduling, lift endpoint arithmetic, and whole-step bridge and sand checks are compatibility evidence. Source review flags and synthetic reproductions leave live behavior unresolved.
 
+## Ground controls and sailing
+
+- `hybrid_walk_input` follows normal speed and heading through foot movement. `hybrid_cut_input` exercises buffered presses, hit windows, combo expiry and travel. `hybrid_climb` covers wall entry and sustained push delays. Check actual animation and collision together on uneven ground.
+- `hybrid_world_input` runs the game’s hold and toggle decisions, transition effects and wind smoothing. Actor availability, pad levels, audio sinks and wind commands are synthetic. `hybrid_follow` checks automatic camera motion, obstruction responses and publication of a checked view. `hybrid_orbit` verifies that the renderer keeps the matching view and rejects stale or mismatched marks.
+- `hybrid_sailing` checks helm, speed, travel and launch. The wind ramp fixture runs `forkWindChase` and `procSteerMove` in both orders. Applying two independent chases previously gave 22.13 instead of 22.165 on the first interval. Require exact speed and distance at each boundary of this route. `hybrid_water` checks water levels, spring motion and contact. Verify peak and travel before first contact in both launch phases. Test the receiver independently with a brief crest and a near miss. Synthetic water and steering inputs leave combined wind, sea, ship and rider behavior open for playtesting.
+
 ## Camera, sight and sound
 
 - `hybrid_orbit` runs the draw function against a known turn with moving centre. It checks the display angles, missing or mismatched input tags, shake, cuts, acquisition and release. It cannot measure monitor delivery or controller latency.
@@ -31,8 +37,29 @@ own observations.
 - **Combat and capture.** `hybrid_combat.cpp` covers Darknut attack types 0–5, both armor states, Bokoblin types 0–2, startup, interruption, cooldown expiry and charge transitions. `hybrid_capture.cpp` exercises the real jail callback at scene delta, timer snapshots, one rejected order then acceptance, alarm and transfer. The electric response fixture combines sword segments, body contact and guard. Enemy tables and engine services are synthetic.
 - **Climbing.** `hybrid_climb.cpp` exercises wall motion, transfer to a moving lip, clearance, pull-up playback, cancellation and stamina. `hybrid_passengers.cpp` checks the server across compilation units, including held steps, wrapped yaw and slot reuse. Verify real wall geometry and the final return to ground carry in play.
 - **Crowding.** `hybrid_body_contact.cpp` exercises the correction, rank and movement writers with synthetic bodies and weights. Check order, opposite pushes, blocked travel, missed swings, real impacts, state changes, interrupted writers and a dense group. Confirm actual registrations, callbacks, damage and performance in play.
-- **Triggers and vegetation.** Test rejection, retry, cancellation and re-entry. Exercise mass list preparation with individual vegetation packets. Check cuts, slot reuse, wind, bending, cooldowns, falling tops, effects and one closing displacement. Real tree reactions, bush push initialization and end-to-end inventory changes still need observation.
+- **Triggers and vegetation.** Test rejection, retry, cancellation and re-entry. `hybrid_plants`, `hybrid_vegetation` and `hybrid_body_contact` cover mass queries, plant response, Link and enemy displacement, two roots, clipping, cuts and slot reuse. Confirm a live push beside a cut and one reward.
 - **NPCs and passengers.** The walker harness covers acceleration, late stops, private path cursors, Bm1's model correction and terrain. Mk, Uk and Roten use extracted steering branches with synthetic route and attention services. The passenger fixture checks rigid callbacks and rejects unsupported carriers. Check live boarding and moving floors separately.
+
+### Additional Hybrid fixtures
+
+`tools/fork/hybrid-check.ps1` runs the scripts below with extracted procedures, simulated services and synthetic geometry. See the [review register](../decomp/docs/hybrid-review.md#offline-fixes-awaiting-live-evidence) for live checks.
+
+| Script under `tests/` | Offline coverage |
+|---|---|
+| `hybrid_keese.ps1` | Actor dispatch, ice initialization, wake travel, actual J3D frame controller, burn arcs, pursuit, reserves, floor and wall interruptions, recoil, path deletion and push handoff. |
+| `hybrid_stalfos.ps1` | Patrol, moving joints, spin and wall sweeps, guard angles, unarmed reach, protection through hit stop and loss of the mace. Route hit metadata through `ChkAtTg` into both Stalfos and Link, then change the attack before consumption. |
+| `hybrid_st_parts.ps1` | Launch, upper and lower parts, kick, last skull hit, relaunch, death, mace ownership and both break routes through moving patrol. |
+| `hybrid_battle.ps1` | Five airborne procedures, launch phase, gravity changes, parries and loss of travel. Four injected faults must fail. The Link contact fixture checks ground delivery separately. |
+| `hybrid_body_contact.ps1` | Cylinder and sphere combinations in both orders, vertical separation, masks, stale owners, shared status on seven bones and native push credit. A stationary Stalfos cannot pay part of Link’s displacement. |
+| `hybrid_companions.ps1` | Steering and input handoff, radial wind, turning carriers, short landings, ceiling, bounce, propeller and control loss. |
+| `hybrid_rope_lifts.ps1` | Both geyser orders, brief riders, final rope retirement, board and release during gusts, ice tilt and reversal. Blade and projectile tests check per-rope identity separately. |
+| `hybrid_environment.ps1` | Real `fpcEx_Execute` admission and step duration for 22 profiles, including KANKYO, sea, tide, ship and camera. Test pause, hold and exclusion, plus the scene's second lock check separately. Run the detector and lamp through the gate. Check all four fade speeds, plate re-entry, slow riders, obstruction, two mirrors, harp, held shield, opposing rays and save effects. |
+
+**Offline verification, 2026-12-17.** The first pass checked the original 17 profile execute addresses in the installed HD table against `functions.tsv`, `decomp_hooks.txt` and the generated runtime slots. Link enters through `hook_0240EBB0`, which calls the game body. Verified the installed Stalfos body has 26 joints. Compiled 30 translated units in both plain and fast configurations with placeholder data and checked the cross-unit references for spheres, input, gusts and light.
+
+The controls and sailing pass compiled 17 game sources in both configurations. Checked the walk, lock and sail-wind symbols on both sides of each call. In the generated dev sources, verified the tide guard's constructor, the camera’s `checkedView` call and the walk, lock and wind handoffs. The Link, front-wall, follow and ride hooks call the game bodies. These checks establish wiring. Use live evidence to confirm which branches execute in a given scene.
+
+Only the detector and lamp fixtures run from the scheduler into the actor. Other fixtures test admission and actor code separately. Stalfos tests require the collision server to deliver the hit and publish the next reaction. Synthetic terrain, poses and services leave live room geometry, visual results and event acceptance unverified.
 
 **Offline verification, 2026-12-16.** All 58 modified game sources compiled to objects in both plain and fast configurations with placeholder assets. The optional host-storage diagnostic covered 56 sources. Existing in-place guest constructors in `d_a_swattack.cpp` and `d_wood.cpp` trigger it even outside these changes. Both passed normal compilation. No game was launched.
 

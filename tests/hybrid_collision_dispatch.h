@@ -2,6 +2,7 @@
 // cross-actor filtering. Only the guest virtual services are synthetic.
 #pragma once
 #include "d/fork_enemy_server.h"
+#include "d/fork_beam_server.h"
 #include "d/fork_projectile_server.h"
 #include "d/fork_pickup_server.h"
 #include <tuple>
@@ -90,6 +91,32 @@ static void dispatchChecks() {
         gabi::store<float>(gabi::ea(obj)+0x124,y);
     };
     using namespace fork60;
+    auto* lamp = make(0x1d4bc,0x1df3c,0x1d000,0x1e,false);
+    auto* ray = make(0x9128,0x2000,0x1000,0xa8,true);
+    segment(ray,0,20);
+    ray->mObjAt.mRPrm=1;
+    for (int control=0;control<5;control++) {
+        tick(false);
+        if (control!=1) beam::publish(0x1000,0x1007);
+        atX(lamp,control==2 ? 21 : 20);
+        lamp->mObjTg.mType=control==3 ? 4 : 2;
+        if (control==4) check({lamp});
+        else check({lamp,link});
+        assert(!hit(lamp) && deliveries==0 && ray->mObjAt.mRPrm==1);
+        tick(true);
+        assert(beam::lit(0x1d000,0x1d007)==(control==0));
+        assert(!beam::lit(0x1d000,0x1d008));
+    }
+    auto* bone = make(0x1f668,0x1f400,0x1f000,0xbe,false);
+    tick(false);
+    stalfos::mark(0x1f000,0x1f007);
+    segment(first,0,20);
+    atX(bone,10);
+    check({bone,first});
+    assert(!hit(bone) && !deliveries);
+    tick(true);
+    check({bone,first});
+    assert(hit(bone) && deliveries==1);
     // An arrow clipped at 20 still has a round end cap. The virtual
     // shape accepts both contacts. Only the nearer point may be delivered.
     auto* arrow = make(0x104b8,0x10100,0x10000,0x88,true);

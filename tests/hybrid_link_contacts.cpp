@@ -235,6 +235,26 @@ static void wall(daPy_lk_c* p, int proc, unsigned m, u32 extra, bool live) {
 #include "hybrid_link_terrain.h"
 #endif
 
+static void battleGround(daPy_lk_c* p) {
+    for (int proc : {0x49,0x5d,0x5e,0x61,0x62,0x63}) {
+        for (int ctrl : {0,1,2,3,4}) {
+            p->mCurProc = proc;
+            p->mProcVar6 = ctrl == 1 ? 0 : 1;
+            p->mOldSpeed.y = ctrl == 2 ? 4.f : -4.f;
+            p->mAcch.m_flags = Bg::GROUND_HIT | (ctrl == 3 ? Bg::GRND_NONE : 0);
+            step(1);
+            lkT60Bg::midpoint.checked(p, 8, 0, 1, false);
+            step(2);
+            if (ctrl == 4) p->mCurProc = 4;
+            const bool landing = ctrl == 0 || (ctrl == 1 && proc != 0x5d);
+            assert(lkT60Bg::decisionBegin(p,8) == landing);
+            assert(hybridLink::remainder.active(p) == landing);
+            lkT60Bg::end(p->mAcch.m_flags, p->mAcchCir[0].m_flags, p->mAcchCir[1].m_flags, p->mAcchCir[2].m_flags);
+        }
+    }
+    p->mProcVar6 = p->mAcch.m_flags = 0;
+}
+
 int main() {
     // Two private, zero-filled guest pages for Link and the frame counter.
     for (u32 ea : {0x10000000u, 0x101f0000u}) {
@@ -242,6 +262,7 @@ int main() {
         assert(mem == ppc_ptr(ea));
     }
     auto* p = gabi::at<daPy_lk_c>(0x10000000);
+    battleGround(p);
     crawl(p);
     freeKnockback(p);
     knockback(p, Bg::GROUND_HIT);

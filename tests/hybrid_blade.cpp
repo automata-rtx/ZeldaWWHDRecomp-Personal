@@ -82,6 +82,30 @@ int main() {
     gabi::store<float>(base+0x128, 1);
     mark(base, false, false);
     Sweep first(sword);
+    constexpr unsigned deck=0x21000;
+    auto* rope0=collider(deck+0x478,deck+0x43c,deck,68,0x5b);
+    auto* rope1=collider(deck+0x5a8,deck+0x43c,deck,68,0x5b);
+    auto* rope2=collider(deck+0x6d8,deck+0x43c,deck,68,0x5b);
+    assert(!first.allow(rope0));
+    fork60::rope::mark(deck,68,5); // Rope 1 has an unread hit.
+    assert(!first.allow(rope1) && first.allow(rope0));
+    first.accepted();
+    constexpr unsigned bat=0x11000, skeleton=0x15000;
+    auto* batBody=collider(bat+0x98c,bat+0x400,bat,42,0xd7);
+    auto* batAttack=collider(bat+0x734,bat+0x400,bat,42,0xd7);
+    auto* head=collider(skeleton+0x668,skeleton+0x400,skeleton,43,0xbe);
+    auto* lastBone=collider(skeleton+0x668+6*0x12c,skeleton+0x400,skeleton,43,0xbe);
+    auto* weapon=collider(skeleton+0x668+7*0x12c,skeleton+0x400,skeleton,43,0xbe);
+    assert(!first.allow(batBody) && !first.allow(head));
+    fork60::keese::mark(bat,42);
+    fork60::stalfos::mark(skeleton,43);
+    assert(first.allow(batBody) && !first.allow(batAttack));
+    assert(first.allow(lastBone) && !first.allow(weapon));
+    held=43;
+    assert(!first.allow(head));
+    held=0;
+    assert(first.allow(head));
+    first.accepted();
     for (short profile : {0xbc, 0xbf, 0xce, 0x136, 0x1c3}) {
         gabi::store<short>(0x320e, profile);
         assert(first.allow(enemy));
@@ -103,6 +127,9 @@ int main() {
         gabi::store<float>(p, -1.f);
         gabi::store<float>(p+4, 0.f);
         Sweep last(part);
+        assert(!last.allow(rope0));
+        assert(last.allow(rope2) && last.secondArc());
+        assert(!last.allow(lastBone)); // one victim, even on another bone
         assert(!last.allow(enemy));
         assert(last.allow(other) && last.secondArc());
         auto onSegment = [&](float x, float y) {
@@ -126,6 +153,8 @@ int main() {
     assert(!Sweep(edge).paired);
     ++wwhd_t60_step_counter;
     assert(!Sweep(edge).base); // bottle reuse
+    assert(!splitTarget({skeleton,43},0xbe,head,true));
+    assert(!splitTarget({bat,42},0xd7,batBody,true));
     mark(base, false, false);
     assert(!Sweep(edge).paired);
     auto* cylinder = collider(link+0x78bc, 0x2000, link, 25, 0xa8);

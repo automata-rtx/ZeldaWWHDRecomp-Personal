@@ -37,7 +37,7 @@ template<class T> struct Temporary {
 #define Local Temporary
 static int sounds, particles, moves, polls, pushes;
 static float tipX, tipZ;
-static bool enabled, body;
+static bool enabled, body, briefBody;
 static unsigned attackType;
 // Stationary trunk and tip have a combined radius of 2. A body
 // overlaps throughout, including when the attacker has left.
@@ -46,7 +46,7 @@ static unsigned query(unsigned flags, cXyz* center) {
     assert(flags==(t60::tick30() ? 19u : 1u));
     float x=tipX-center->x, z=tipZ-center->z;
     if (body && (flags&16)) ++moves;
-    return ((body && (flags&2)) ? 2 : 0) | (enabled && x*x+z*z<=4);
+    return ((body && ((flags&2) || briefBody)) ? 2 : 0) | (enabled && x*x+z*z<=4);
 }
 #ifdef TREE
 static auto* p=at<TreePacketState>(packetEA);
@@ -88,7 +88,11 @@ void workAttack(void* tree,void* a,u32 flags,u32 room,void* info) {
     static_cast<dTree_data_c*>(tree)->WorkAt(static_cast<TreeActorView*>(a),flags,room,static_cast<TreeMassHitInfo*>(info));
 }
 void workAttackNoCut(void*,void*,u32,u32,void*,void*) { ++pushes; }
-void workCollision(void*,void* a,u32,u32) { assert(ea(a)==bodyEA); }
+static unsigned treeResponses;
+void workCollision(void* tree,void* a,u32 flags,u32 room) {
+    assert(ea(a)==bodyEA);
+    if (briefBody) static_cast<dTree_data_c*>(tree)->WorkCo(static_cast<TreeActorView*>(a),flags,room);
+}
 void animateTree(void* tree,u32 room) { static_cast<dTree_data_c*>(tree)->animation(room); }
 s32 newAnimation(void*,u32 angle) { return p->newAnm(angle); }
 void subtractVector(void*,void*,void*) {}
@@ -114,7 +118,14 @@ u32 chaseAngle(void* value,u32 target,u32 speed) {
     v=std::fmin(float(target),v+speed*t60::dt());
     return v==int(target);
 }
+#define l_sincosTable (gabi::at<TreeTrig>(0x104A44F8))
+template<class R> R modeCallback(u32,TreeActorView* actor,int mode) {
+    assert(ea(actor)==bodyEA && mode==7);
+    ++treeResponses;
+}
+#define call_ptr modeCallback
 #include "tree.inc"
+#undef call_ptr
 static auto& plant=p->mData[0];
 static void reset() {
     std::memset((void*)p,0,sizeof(*p));
@@ -162,11 +173,12 @@ u32 woodCheckMass(void*,cXyz* center,gptr<fopAc_ac_c>* actor,HitInf* hit) {
         hit->mpCoObj=at<dCcD_GObjInf>(objEA+0x200);
         hit->mpCoObj->mStts=at<dCcD_Stts>(objEA+0x300);
         hit->mpCoObj->mStts->mp_actor=actor->get();
+        hit->mCoHitLen=briefBody ? 2.f : 0.f;
     }
     return result;
 }
 s32 woodTargetAngleY(const cXyz* from,const cXyz*) {
-    assert(from==&at<fopAc_ac_c>(attackerEA)->current.pos); return 0;
+    assert(from==&at<fopAc_ac_c>(briefBody ? bodyEA : attackerEA)->current.pos); return 0;
 }
 void woodEmitterSetColor(JPABaseEmitter*,EmitterColor*) {}
 u32 woodGetWindVector() { return 0x161000; }
@@ -207,6 +219,7 @@ static void start() {
     reset();
     sounds=particles=moves=polls=pushes=0;
     enabled=body=true;
+    briefBody=false;
     attackType=2;
     tipZ=0;
 }
@@ -226,6 +239,21 @@ int main() {
 #ifdef TREE
     assert(VirtualAlloc(PPC_MEM_BASE+0x104a0000,0x20000,0x3000,4)==PPC_MEM_BASE+0x104a0000);
     at<TreeTrig>(0x104a44f8)->mCos=1;
+    for (bool sustained : {false,true}) {
+        start(); enabled=false; briefBody=true;
+        auto* b=at<TreeActorView>(bodyEA);
+        b->mName=TreeProcess_Player; b->mSpeedF=5;
+        b->__vtbl=at<TreeActorVtable>(bodyEA+0x500);
+        treeResponses=0;
+        sample(1,6);
+        assert(treeResponses==1 && plant.mAnimIdx>=8 && !cut());
+        body=sustained;
+        sample(2,6);
+        assert(treeResponses==1 && moves==sustained);
+        body=true;
+        sample(1,6);
+        assert(treeResponses==2);
+    }
 #endif
     for(int phase : {1,2}) for(float z : {0.f,2.f,2.125f}) {
         start();
@@ -318,6 +346,13 @@ int main() {
 }
 #ifdef WOOD
 static void woodCases() {
+    start(); enabled=false; briefBody=true;
+    at<fopAc_ac_c>(bodyEA)->mProfName=fpcNm_PLAYER_e;
+    sample(1,6);
+    assert(plant.mAnimCooldown==20 && pushes==1 && !cut());
+    body=false;
+    sample(2,6);
+    assert(pushes==1 && !moves);
     start();
     plant.mAnimCooldown=1;
     attackType=1<<21;

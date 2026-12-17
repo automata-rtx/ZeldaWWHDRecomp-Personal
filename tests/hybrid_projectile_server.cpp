@@ -143,6 +143,21 @@ int main() {
             mark(base,First);
             Sweep first(at);
             assert(!first.allow(slow));
+            auto* bat=collider(0x38000,0x98c,33,0xd7);
+            auto* st=collider(0x39000,0x668,34,0xbe);
+            assert(!first.allow(bat));
+            fork60::keese::mark(0x38000,33);
+            fork60::stalfos::mark(0x39000,34);
+            assert(first.allow(bat) && !first.allow(st));
+            auto* bone=collider(0x39668,0x3962c,0x39000,34,0xbe);
+            assert(!first.allow(bone)); // Detached parts only accept the split blade.
+            fork60::stalfos::intact(0x39000,34);
+            auto* rope=collider(0x3a478,0x3a43c,0x3a000,35,0x5b);
+            auto* otherRope=collider(0x3a5a8,0x3a43c,0x3a000,35,0x5b);
+            assert(first.allow(bone) && !first.allow(rope));
+            fork60::rope::mark(0x3a000,35,3);
+            assert(crosses(first,rope,50));
+            if (accepted) first.accepted();
             held=22;
             assert(!first.allow(crystal));
             held=0;
@@ -154,6 +169,8 @@ int main() {
             gabi::store<float>(base+0x124,200+shaft);
             mark(base,Continue);
             Sweep last(at);
+            assert(crosses(last,rope,120)==!accepted);
+            assert(crosses(last,otherRope,120) && !crosses(last,otherRope,50));
             assert(!crosses(last,strike,99)); // would hit on the long chord
             assert(crosses(last,slow,99));
             assert(crosses(last,strike,101+shaft));

@@ -10,8 +10,9 @@ Both switches below default on. Compare one at a time at the same location.
 
 Playtests confirmed smoother running and follow camera movement, removal
 of the steep-orbit wobble, visible Wind Waker notes and smooth thrown sticks
-and swords. The latest free camera, hand placement and wall climb changes
-still need gameplay checks.
+and swords. Hybrid’s direct camera also improved manual response in play.
+The new automatic tracking, hand placement and wall transitions still need
+gameplay checks.
 
 ## Drawing Link and the camera
 
@@ -31,12 +32,17 @@ of steering and collision.
   view prevents unintended roll. See [camera release](hfr-sky-sea.md#camera-release).
   `cam_floor.h` eases the centre onto the floor's motion while Link is held
   at 30 Hz on a moving platform.
+- In Hybrid, `checkedView` in `d_camera_follow_whole_t60.h` marks a successful
+  automatic follow, lock or ride update. `t60_draw.cpp` reads that mark
+  before the step counter advances and keeps the checked view in camera
+  history. A missing or stale mark leaves the previous interpolation rules
+  in place. Test passing a post, briefly losing sight of a target and
+  taking manual control on the ship.
 
 ## Right-stick timing
 
 In [Hybrid 60](hybrid-60.md), **F1 → Controls → Camera → Direct right-stick
-camera** bypasses two horizontal filters. The player confirmed quicker
-response with it enabled. `fork/hybrid_direct.h` defaults it on and saves
+camera** bypasses two horizontal filters. `fork/hybrid_direct.h` defaults it on and saves
 the Hybrid preference separately. Compare reversals and stops against
 the filtered setting. Aiming and [gyro](controller-gyro.md) are separate.
 
@@ -68,8 +74,9 @@ the same position before changing collision tolerances or action timing.
 | Area | Handling | Key files |
 |---|---|---|
 | Jumps and side hops | Rising jumps bypass the walk-off correction and discard stale landing history. A final-step hop gets its full vertical launch once, matching sideways movement. | `d_a_player_stepdown_t60.h`, `d_a_player_landline_t60.h`, `d_a_player_main_03.cpp` |
-| Steering | Reversal checks use the full-frame heading. The original turn limits and intentional quick turns remain. | `d_a_player_main_03.cpp`, `d_a_player_heading_t60.h` |
-| Walls and vines | True logic holds the climb and pull-up on the original clock. [Hybrid](hybrid-60.md) checks headroom after each eligible step and follows a supported moving wall or landing surface through the pull-up. Unverified carriers retain the hold. | `d_a_player_main_06.cpp`, `d_bg_s.cpp`, runtime `fork/wall_climb.h` |
+| Steering | Legacy True logic uses the full-frame heading for reversals. Hybrid splits ordinary ground acceleration, braking and turning. A late input changes only the remaining travel. Slips, sharp reversals and lock-on movement keep their own rules. | `d_a_player_walk_hybrid.h`, `d_a_player_main_03.cpp`, `d_a_player_main_04b.cpp` |
+| Lock and sword | Hybrid checks a new lock press, release or lost target on the second step. Cursor playback, idle hints and music advance once. Six ground cuts use actual playback for attack and recovery windows. A fresh sword press can reach a held movement entry. | `d_attention_3.cpp`, `f_pc_executor.cpp`, `d_a_player_cut_hybrid.h` |
+| Walls and vines | Legacy True logic holds the climb and pull-up on the original clock. Hybrid checks eligible wall starts, elapsed push time and headroom on both steps. A supported moving wall or landing surface carries Link through the pull-up. Unsupported carriers retain the hold. | `d_a_player_frontwall_t60.h`, `d_a_player_climb_hybrid.h`, `d_bg_s.cpp`, runtime `fork/wall_climb.h` |
 | Baton and bottles | Keep a judged note visible to the metronome through frame end. Respect the next update for song completion and the bottle animation before fairy release. | `d_a_player_main_04.cpp`, `_06.cpp`, `_07.cpp` |
 | Late presses | Carry a late edge to the next UI read, then remove the carried bits before actor input. Advance position history through single-step frames. | `sead/InputState_t60.h`, `sead/InputState.cpp`, `f_pc/f_pc_executor.cpp` |
 | Contact | Submit the flying hook tip's sweep after the wall check. Only frame-end rider contact starts a stair collapse. | `d_a_hookshot.cpp`, `d_a_obj_stair.cpp` |

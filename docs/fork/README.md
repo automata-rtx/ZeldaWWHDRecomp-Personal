@@ -18,10 +18,12 @@ Accept a changed outcome only when a more precise interaction explains it.
 | [Hybrid 60 Hz](hybrid-60.md) | **F1 → Graphics → Frame rate → Hybrid 60 Hz (experimental)**. Choose an output cap. Uncheck to restore your previous rate. |
 | [Hybrid camera](hfr-play-issues.md#right-stick-timing) | **Controls → Camera → Direct right-stick camera** defaults on in Hybrid. Other modes keep their own setting. |
 | [Stick timing](hfr-play-issues.md#right-stick-timing) | Free camera and aiming use elapsed time in true-logic play. No sensitivity change is needed when switching rates. |
-| [Sky, waves and camera release](hfr-sky-sea.md) | Enabled by default. Disable unchanged-draw replay when comparing sky and water. |
+| [Sky, waves and camera release](hfr-sky-sea.md) | Enabled by default. Hybrid bypasses unchanged-draw replay. Disable replay for comparisons in other modes. |
 | [Controller gyro](controller-gyro.md) | **Controls → Controller → Gyro**. Select the controller and check both sensor streams. |
 
-See [Hybrid coverage](hybrid-60.md#implementation-and-coverage), [remaining 30 Hz work](hybrid-60.md#remaining-original-rate-work) and [forward thrusts](hybrid-60.md#known-behavior-forward-thrusts) for current gameplay limits.
+For Hybrid, start with the [control and sailing checks](hybrid-60.md#control-and-sailing-checks).
+See [coverage](hybrid-60.md#implementation-and-coverage), [remaining 30 Hz work](hybrid-60.md#remaining-original-rate-work)
+and [forward thrusts](hybrid-60.md#known-behavior-forward-thrusts) for gameplay limits.
 
 True logic still mixes high-rate updates with 30 Hz game systems. See
 [how timing works](hfr-world-first.md) for the limits. [DLSS and DLAA](dlss.md)
@@ -35,7 +37,8 @@ touchpad, with the other controlling touch input, remains planned.
   scripts in `tools/fork/`. Use small `FORK:` hooks in upstream files and
   prefix new settings with `fork.` where possible.
 - For game-side changes, push [wwhd](https://github.com/automata-rtx/wwhd/tree/fork/pre-release)
-  on `fork/pre-release` before updating the `decomp` pointer here. Setup
-  downloads the exact pinned commit.
+  on `fork/pre-release` before updating the `decomp` pointer here. Published
+  builds pin a commit. [Local builds](build.md#build-and-update) can use
+  a verified snapshot of uncommitted code.
 - Update the relevant feature note with controls, code entry points and
   remaining checks. Keep game data, caches and build outputs out of Git.

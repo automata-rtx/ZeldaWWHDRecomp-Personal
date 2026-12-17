@@ -278,13 +278,15 @@ class Source(unittest.TestCase):
         with self.assertRaises(ValueError):
             audit.profiles(audit.code(text.replace("0x138", "168")))
 
-    def test_scoped_guard(self):
-        src = "bool execute() { t60w::Guard<A> t60g(a, ops); if (t60g.skip) return true; hit(); }"
-        audit.check(src, "execute", (*audit.GUARD, "hit"))
+    def test_scoped_ordered_match(self):
+        # Exercise the parser without prescribing an actor's scheduling.
+        patterns = (r"begin\(\)", r"hit\(\)")
+        src = "void execute() { begin(); hit(); }"
+        audit.check(src, "execute", patterns)
         for bad in [src.replace("hit();", "/* hit(); */") + "void other(){hit();}",
-                    src.replace("if (t60g.skip)", "if (!t60g.skip)")]:
+                    "void execute() { hit(); begin(); }"]:
             with self.assertRaises(ValueError):
-                audit.check(audit.code(bad), "execute", (*audit.GUARD, "hit"))
+                audit.check(audit.code(bad), "execute", patterns)
 
 
 if __name__ == "__main__":
