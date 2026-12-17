@@ -9,6 +9,7 @@
 #include <cassert>
 #include <cstdio>
 #include <unordered_map>
+#include "hybrid_reference.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
@@ -79,20 +80,32 @@ static void crawl(daPy_lk_c* p) {
     }
 }
 
-static void moveHalf(cXyz& pos, double dy) {
+// Supply the ordinary unweighted posMoveFromFootPos inputs to the real
+// flight and position helpers. Keep this separate from the stock oracle.
+static bool moveHalf(daPy_lk_c* p, hybridLink::Flight& flight) {
+    auto& pos = p->current.pos;
+    const float dt = t60::dt();
+    const float before = p->speed.y;
+    float speed = before + p->gravity * dt;
+    if (speed < p->maxFallSpeed) speed = p->maxFallSpeed;
+    double dy = speed * dt + (speed - before) * (1 - dt) * .5f;
+    float base = pos.y;
+    const bool resumed = flight.advance(p, pos.y, before, p->gravity, p->maxFallSpeed, false, speed, dy, base);
+    p->speed.y = speed;
     const float start[3] = {pos.x, pos.y, pos.z};
-    const double delta[3] = {0, dy, 12.5}, velocity[3] = {0, 0, 25};
+    const double delta[3] = {0, dy, 25 * dt}, velocity[3] = {0, 0, 25};
     const float push[3] = {2, 0, 0};
     float mid[3], out[3];
-    lkT60_posAdd(start, delta, velocity, mid);
+    if (!hybridLink::remainder.add(p, start, delta, mid))
+        lkT60_posAdd(start, delta, velocity, mid);
     assert(lkT60_posAddCc(mid, push, out));
     pos.x = out[0];
     pos.y = out[1];
     pos.z = out[2];
+    return resumed;
 }
 
-static void knockback(daPy_lk_c* p, u32 contact) {
-    step(1);
+static void startKnockback(daPy_lk_c* p, float launch) {
     auto& pos = p->current.pos;
     auto& old = p->old.pos;
     p->mCurProc = 0x68;
@@ -100,40 +113,91 @@ static void knockback(daPy_lk_c* p, u32 contact) {
     p->mAcch.m_flags = Bg::LINE_CHECK;
     p->gravity = -13;
     p->maxFallSpeed = -100;
-    p->speed.y = -47;
+    p->speed.y = launch;
     old.x = pos.x = 0;
     old.y = pos.y = 20;
     old.z = pos.z = 0;
+}
+
+static void freeKnockback(daPy_lk_c* p) {
+    // Include ascent, both phases of reaching the cap and terminal travel.
+    for (float launch : {19.f, -47.f, -90.f}) {
+        startKnockback(p, launch);
+        hybridLink::Flight flight{};
+        for (unsigned half = 1; half <= 22; ++half) {
+            step(half % 2 ? 1 : 2);
+            assert(!lkT60Crawl_isWhole(p) && !lkT60Ld_skip(p));
+            const bool resumed = moveHalf(p, flight);
+            assert(resumed == (half % 2 == 0));
+            const double t = half * .5;
+            const auto expected = hybridReference::semiImplicitArc(20, launch, -13, -100, t);
+            const auto& pos = p->current.pos;
+            // Small dyadic inputs and results are exact in float.
+            assert(pos.y == expected.position && p->speed.y == expected.velocity);
+            assert(pos.x == 2 * half && pos.z == 25 * t);
+        }
+    }
+}
+
+static void knockback(daPy_lk_c* p, u32 contact, bool leaveGround = false) {
+    step(1);
+    startKnockback(p, -47);
+    hybridLink::Flight flight{};
+    auto& pos = p->current.pos;
+    auto& old = p->old.pos;
     assert(!lkT60Crawl_isWhole(p) && !lkT60Ld_skip(p));
     lkT60Crawl_begin(p);
     assert(!lkT60Crawl_moveSkip());
     lkT60Land::frameStart(p, 7, false);
-    moveHalf(pos, -28.375);
-    assert(pos.x == 2 && pos.y == -8.375f && pos.z == 12.5f);
-    assert(!lkT60Land::begin(Bg::LINE_CHECK, old, pos, 7, false));
+    const auto mid = hybridReference::semiImplicitArc(20, -47, -13, -100, .5);
+    moveHalf(p, flight);
+    lkT60Land::begin(Bg::LINE_CHECK, old, pos, 7, false);
+    assert(pos.y == mid.position && p->speed.y == mid.velocity);
+    assert(pos.y <= 0 && pos.z >= 9);
+    const bool ground = contact == Bg::GROUND_HIT;
+    if (ground) p->speed.y = 0;
     pos.y = 0; // simulated early contact
     pos.z = 9; // line clipped the first half's horizontal move
     lkT60Land::end(contact, old, pos);
+    p->mAcch.m_flags = contact;
+    p->mOldSpeed.y = mid.velocity;
+    lkT60Bg::midpoint.checked(p, 7, Bg::LINE_CHECK, 20, false);
     old.x = pos.x;
     old.y = 0;
     old.z = pos.z;
     step(2);
+    assert(lkT60Bg::decisionBegin(p, 7));
+    assert(hybridLink::remainder.active(p) && lkT60Bg::midpoint.landing == ground);
+    lkT60Land::bodyPos(0, 0, 0, 7);
     assert(!lkT60Ld_skip(p));
     lkT60Ld_open();
     assert(t60::dt() == .5f);
-    moveHalf(pos, -4.875);
-    assert(lkT60Land::begin(Bg::LINE_CHECK | contact, old, pos, 7, false));
-    float vy = -6.5f;
+    const auto afterClip = hybridReference::semiImplicitArc(0, ground ? 0 : mid.velocity, -13, -100, .5);
+    const bool resumed = moveHalf(p, flight);
+    assert(!resumed && pos.y == afterClip.position && p->speed.y == afterClip.velocity);
+    lkT60Land::begin(Bg::LINE_CHECK | contact, old, pos, 7, false);
+    float vy = p->speed.y;
     lkT60Land::wallSegSpeedBegin(vy);
-    assert(vy == -60 && old.y == 20 && old.z == 0 && pos.y == -40 && pos.z == 25 && pos.x == 4);
+    // The next check starts at the clip. A replay would start behind it.
+    assert(old.z == 9 && old.y == 0 && pos.y == afterClip.position && pos.z == 21.5f);
+    constexpr float obstacleZ = 18;
+    assert(old.z < obstacleZ && pos.z >= obstacleZ);
+    const float fraction = (obstacleZ - old.z) / (pos.z - old.z);
+    assert(old.y + (pos.y - old.y) * fraction < -.5f && pos.x == 4);
+    // Leaving a thin tread after landing must not restore the old fall.
+    const bool landed = ground && !leaveGround;
+    if (landed) {
+        pos.y = 0;
+        vy = 0;
+    }
     lkT60Land::wallSegSpeedEnd(vy);
-    lkT60Land::end(0, old, pos);
+    lkT60Land::end(landed ? Bg::GROUND_HIT : 0, old, pos);
     assert(old.z == 9 && old.y == 0);
     p->speed.y = vy;
-    lkT60Land::fallSpeed(p, 0); // missed ledge, continue falling
-    assert(p->speed.y == -60);
+    lkT60Land::fallSpeed(p, landed ? Bg::GROUND_HIT : 0);
+    assert(p->speed.y == (landed ? 0 : afterClip.velocity));
     p->mAcch.m_flags = contact;
-    assert(lkT60Crawl_isWhole(p));
+    assert(!lkT60Crawl_isWhole(p));
     p->mAcch.m_flags = 0;
     p->mProcVar3 = 3;
     assert(lkT60Crawl_isWhole(p));
@@ -167,6 +231,10 @@ static void wall(daPy_lk_c* p, int proc, unsigned m, u32 extra, bool live) {
     }
 }
 
+#ifdef HYBRID_LINK_BRANCHES
+#include "hybrid_link_terrain.h"
+#endif
+
 int main() {
     // Two private, zero-filled guest pages for Link and the frame counter.
     for (u32 ea : {0x10000000u, 0x101f0000u}) {
@@ -175,7 +243,9 @@ int main() {
     }
     auto* p = gabi::at<daPy_lk_c>(0x10000000);
     crawl(p);
+    freeKnockback(p);
     knockback(p, Bg::GROUND_HIT);
+    knockback(p, Bg::GROUND_HIT, true);
     knockback(p, Bg::LINE_CHECK_HIT);
     wall(p, 0x24, 1, 0, true);
     wall(p, 0x27, 1, 0, true);
@@ -195,5 +265,8 @@ int main() {
         if (reverse) assert(air.finish(p, mid, mid - .4f, 0, .8f) == mid - .4f);
         else assert(air.finish(p, mid, mid + .2f, 17, .4f) == 14.625f + .4f);
     }
+#ifdef HYBRID_LINK_BRANCHES
+    terrainTests(static_cast<LinkFixture*>(p));
+#endif
     std::puts("Hybrid Link contacts passed");
 }

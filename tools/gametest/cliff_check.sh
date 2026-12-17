@@ -27,6 +27,8 @@
 set -u
 exe=${1:A} out=${2:A}; shift 2
 here=${0:A:h}; root=${here:h:h}
+source $here/legacy_mode.sh
+legacy_mode_args "$@" || exit $?
 iso=$out.iso
 slot=${CLIFF_SLOT:-4} expect=${CLIFF_EXPECT_TIMER:-3113} were=${CLIFF_EXPECT_WERE:-4292 10047 23570}
 case ${CLIFF_CLOCK:-step} in step) clock=1 ;; tv) clock=0 ;; *) echo "CLIFF_CLOCK: step or tv"; exit 2 ;; esac
@@ -34,6 +36,7 @@ tries=${CLIFF_TRIES:-3}
 [[ $tries == <1-> ]] || { echo "CLIFF_TRIES: a number >= 1"; exit 2; }
 [ -e $out ] && { echo "$out exists"; exit 1; }
 for v in CLIFF_STATE CLIFF_SHADER CLIFF_REFS; do [ -n "${(P)v:-}" ] || { echo "$v not set"; exit 2; }; done
+for ref in ${=CLIFF_REFS}; do legacy_mode_log "$ref/log" || exit $?; done
 for t in $(seq 2 $tries); do [ -e $out.badstart$((t - 1)) ] && { echo "$out.badstart$((t - 1)) exists"; exit 1; }; done
 # one run into $out and its verdict (stdout); exit status as the script's
 attempt() {
@@ -47,6 +50,7 @@ DIGEST= ORIGIN=3460 SHADER_CACHE=$iso/shader.bin VK_SHADER_CACHE=$iso/vk.bin VK_
   WWHD_USER_DIR=$iso/user WWHD_STATE_DIR=$iso/state WWHD_STATE_LOAD_AT=3400:$slot WWHD_TEST_FIXED_SEED=1 WWHD_TEST_STEP_CLOCK=$clock \
   WWHD_DUMP_FRAMES=999999 WWHD_INTERP=0 WWHD_INTERP_AT_STEP=0 "$@" > /dev/null 2>&1)
 rm -rf $iso
+legacy_mode_log "$out/log" 2>&1 || return $?
 python3 -I - $here $out $expect "$were" ${=CLIFF_REFS} <<'PY'
 import os, re, sys
 sys.path.insert(0, sys.argv[1])

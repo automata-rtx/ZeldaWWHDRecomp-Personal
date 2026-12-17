@@ -42,7 +42,6 @@ enum What { kCtl, kPlayer, kListener, kPolygon, kSeOn, kSeHeld, kCamTimer, kCamG
 bool ctl_runs(bool interp_rule);
 // whether this pass's step runs the 30 Hz sound frame (PLAYER): N = 1 every call; true 60: the tick30 step, once
 bool player_runs();
-// a sound start on an in-between pass from the logic of a step (not suppressed): a converted UI system stepping there
 // JAIZelBasic::getCameraInfo's camera timer (mNoCameraTimer) counts on this hand-over: once per 30 Hz frame (true 60) /
 // once per logic step (interpolation; the listener takes the camera twice per step); N = 1 without interpolation: always
 bool camera_timer_counts();
@@ -50,6 +49,8 @@ bool camera_timer_counts();
 bool camera_group_counts();
 // JAIZelBasic::getCameraMapInfo runs on this hand-over (same rule, its own once-latch)
 bool camera_map_counts();
+// FORK: a converted UI step or synchronous Hybrid collision callback
+// may start a sound even when the pass also draws an intermediate picture.
 bool se_step_logic();
 void ui_step(bool enter);  // t60_ui.cpp: a converted UI system's step begins (true) / ends (false)
 // WWHD_T60_AUD_STATS: count one call (ran: it did its work)

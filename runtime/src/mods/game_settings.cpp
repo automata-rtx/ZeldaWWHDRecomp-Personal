@@ -1,5 +1,6 @@
 // The common settings list (game_settings.h).
 #include "game_settings.h"
+#include "../fork/hybrid_direct.h" // FORK
 #include "game_progress_host.h"
 #include "achievements_host.h"
 #include "achievements_page.h"
@@ -963,6 +964,13 @@ void register_builtin() {
     {
         Item it = builtin_toggle("camera", "direct-camera", "Direct camera",
                                  "The right stick turns the camera at once, without the game's easing.");
+#if WWHD_DECOMP
+        it.get = [] { return fork_camera::checked(mods::direct_camera()) ? 1.f : 0.f; };
+        it.set = [](float v) {
+            if (fork_camera::selected()) fork_camera::save(v >= .5f);
+            else mods::manager::set_enabled("direct-camera", v >= .5f);
+        };
+#endif
         add(std::move(it));
     }
     {
@@ -973,7 +981,7 @@ void register_builtin() {
         it.get = [] { return mods::camera_speed(); };
         it.set = [](float v) { set_camera_speed(v); };
         it.format = times;
-        it.enabled = [] { return mods::direct_camera(); };
+        it.enabled = [] { return fork_camera::checked(mods::direct_camera()); };
         add(std::move(it));
     }
     add(builtin_toggle("camera", "mouse-camera", "Mouse camera",

@@ -93,6 +93,7 @@
 #include <vector>
 
 #include "../camera_invert.h"
+#include "../fork/hybrid_direct.h" // FORK
 #include "aim_stick.h"
 #if WWHD_DECOMP
 #include "../decomp/decomp.h"  // kUnwiredSites
@@ -658,7 +659,7 @@ static void manual_speed(Cpu* c) {
         // (the other way with Invert camera left/right)
         speed = camera_mouse::yaw_speed(dx * camera_invert::mouse_yaw_sign(invert_camera_x_on()), 1.0f,
                                         c->f[25].ps0);
-    } else if (direct_camera()) {
+    } else if (fork_camera::enabled(direct_camera())) {
         float x = (float)ldf32(cam + kCamStickX);
         speed = std::fmax(-1.0f, std::fmin(1.0f, x)) * camera_speed();
         // the boat's camera turns less per speed unit (its f25): as fast as on foot (steer.h, P7)
@@ -841,7 +842,7 @@ extern "C" void site_02510EA0(Cpu* c) {
     if (mouse_step()) c->f[1].ps0 = 1.0;
 }
 extern "C" void site_02510EE4(Cpu* c) {
-    if (mouse_step() || direct_camera()) c->f[1].ps0 = 1.0;
+    if (mouse_step() || fork_camera::enabled(direct_camera())) c->f[1].ps0 = 1.0;
 }
 
 // manualCamera's latitude-only limited_range_addition call. f1 is the pitch delta,

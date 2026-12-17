@@ -3586,7 +3586,7 @@ extern "C" __attribute__((visibility("default"))) int wwhd_t60_input_step() { re
 static bool se_held() {
 #if WWHD_DECOMP
     if (t60::sub_step() && g_in_execute) return false;
-    if (t60::audio::se_step_logic()) return false;  // (a converted UI system's step: t60/t60_audio.h SE)
+    if (t60::audio::se_step_logic()) return false;  // FORK: UI or Hybrid collision callback (t60_audio.h)
 #endif
     return interp::g_hold;
 }

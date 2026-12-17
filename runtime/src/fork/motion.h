@@ -65,6 +65,7 @@ inline FILE* log() {
         FILE* out = std::fopen(path, "w");
         if (out) std::fputs("# pass L time N proc lx ly stick target yaw y vy ground hit anim\n"
                             "# pass C world newest manual weight eyeXYZ centerXYZ\n"
+                            "# pass R world sample step view bridge held shake appliedWeight\n"
                             "# pass M world frameBlend rootXYZ\n", out);
         return out;
     }();

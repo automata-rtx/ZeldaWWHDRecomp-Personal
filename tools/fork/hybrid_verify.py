@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FORK: Check WWHD_T60_STEPLOG cadence, optionally followed by strict compare60.
+"""FORK: Check WWHD_T60_STEPLOG cadence, optionally followed by Hybrid scenario checks.
 
 RUN is a capture directory. Use --origin --frames 900 for 30 seconds of raw
 logic IDs (including loads), or --start N --end M for a steady interval.
@@ -122,7 +122,7 @@ def verify(path, start=None, end=None, *, baseline=False, passes=False, fps=None
 def check_actors(run, start, end):
     """Require two real executes per actor for ordinary play on static ground."""
     samples = {}
-    for filename, index, xyz in (("trace.txt", 3, 6), ("cam.txt", 2, 5)):
+    for filename, index in (("trace.txt", 3), ("cam.txt", 2)):
         seen = {}
         samples[filename] = []
         with (run / filename).open() as stream:
@@ -130,16 +130,21 @@ def check_actors(run, start, end):
                 if not line[:1].isdigit():
                     continue
                 fields = line.split()
-                if len(fields) < xyz + 3:
+                if len(fields) < 2:
                     raise ValueError(f"{filename}: incomplete actor record")
                 frame = int(fields[1])
                 if start <= frame <= end:
-                    if not all(math.isfinite(float(v)) for v in fields[xyz:xyz+3]):
-                        raise ValueError(f"{filename}: nonfinite location at {frame}")
+                    stop = 18 if index == 3 else 12
+                    if len(fields) < stop:
+                        raise ValueError(f"{filename}: incomplete actor record at {frame}")
+                    if not all(math.isfinite(float(v)) for v in fields[:stop]):
+                        raise ValueError(f"{filename}: nonfinite actor sample at {frame}")
+                    if frame != start + len(samples[filename]) // 2:
+                        raise ValueError(f"{filename}: missing or reordered actor sample at {frame}")
                     seen.setdefault(frame, []).append((int(fields[index]), float(fields[index+1])))
                     # Exclude the draw serial and guest clock. Compare procedure,
                     # movement, animation, camera eye, centre and field of view.
-                    samples[filename].append(fields[index:18 if index == 3 else 12])
+                    samples[filename].append(tuple(map(float, fields[index:stop])))
         bad = [k for k in range(start, end+1) if seen.get(k) != [(0,.5), (1,.5)]]
         if bad:
             raise ValueError(f"{filename}: {len(bad)} frames without two half steps, first {bad[0]} {seen.get(bad[0])}")
@@ -147,18 +152,80 @@ def check_actors(run, start, end):
     return samples
 
 
-def compare_caps(samples, other, seconds):
+def compare_caps(samples, other, seconds, *, turn=False, hops=False):
     log = (other / "log").read_text(errors="replace")
     ids = re.findall(r"\[test\] origin.*logic step (\d+)", log)
-    if len(ids) != 1 or "[hybrid] fixed 60" not in log or "[hybrid] off" in log:
-        raise ValueError("expected a second fixed-mode run with one origin")
+    caps = re.findall(r"\[hybrid\] fixed 60, output cap (\d+)", log)
+    if len(ids) != 1 or len(set(caps)) != 1 or "[hybrid] off" in log or not 60 <= int(caps[0]) <= 240:
+        raise ValueError("expected a second fixed-mode run with one origin and cap")
     origin = int(ids[0])
-    ref = check_actors(other, origin + 1, origin + 30 * seconds)
+    start, end = origin + 1, origin + 30 * seconds
+    verify(other / "steps.txt", start, end)
+    verify(other / "passes.txt", start, end, passes=True, fps=int(caps[0]))
+    check_motion(other, origin, end - 1)
+    if turn:
+        check_turn(other, origin)
+    ref = check_actors(other, start, end)
+    if hops:
+        check_hops(other, ref["trace.txt"])
     for name, rows in samples.items():
+        if len(rows) != len(ref[name]):
+            raise ValueError(f"{name}: inconsistent sample coverage")
+        # Both runs use the same fixed simulation clock and script. Allow
+        # only the final logged digit of rounding for continuous quantities.
         for i, (a, b) in enumerate(zip(rows, ref[name]), 1):
-            if a != b or len(a) != (15 if name == "trace.txt" else 10):
-                raise ValueError(f"{name}: incomplete or different sample {i}: {a} vs {b}")
-        print(f"PASS {name} matched across caps for all {len(rows)} samples")
+            for j, (x, y) in enumerate(zip(a, b)):
+                exact = j <= 2 or (name == "trace.txt" and j in (10, 11))
+                unit = .0001 if name == "trace.txt" and 6 <= j <= 9 else .001
+                if not math.isfinite(x + y) or (x != y if exact else abs(x-y) > unit + 1e-10):
+                    raise ValueError(f"{name}: cap-dependent state at sample {i}, field {j}: {x} vs {y}")
+        print(f"PASS {name}: {len(rows)} common simulation samples across caps")
+
+
+def check_hops(run, samples):
+    """Unobstructed, level -Hops route. Measure from recorded A presses."""
+    presses = []
+    previous = 0
+    for line in (run / "input.txt").read_text().splitlines():
+        fields = line.split()
+        if len(fields) != 6:
+            raise ValueError("incomplete scripted input record")
+        time, buttons = float(fields[0]), int(fields[1], 16)
+        if not math.isfinite(time) or time < 0:
+            raise ValueError("invalid input time")
+        if buttons & ~previous & 0x8000:
+            if not buttons & 0x80:
+                raise ValueError("hop without targeting")
+            presses.append(time)
+        previous = buttons
+    # Validate the route before inferring any missed responses. Allow input
+    # publication on either side of the nearest simulation sample.
+    if len(presses) != 5 or any(abs(t - (1.1 + 1.5*i)) > 1/60 + .0001
+                                for i, t in enumerate(presses)):
+        raise ValueError("expected the five scripted -Hops inputs")
+    floor = samples[0][4]  # trace.txt, starting at the full-step column
+    # Uninterrupted flight follows the game's velocity-first recurrence.
+    # t is elapsed design intervals. The stored velocity is a discrete state,
+    # not the derivative of the continuous path at launch.
+    expected = {}
+    for i, press in enumerate(presses):
+        v, g, proc = (19., 3., 34) if i == 2 else (30 * math.sin(math.tau * 0x1838 / 65536), 2.4, 10)
+        launch = round(press * 60)
+        landing = math.ceil(2 * (2*v/g - 1))
+        if launch + landing > len(samples):
+            raise ValueError(f"hop {i+1}: missing landing sample")
+        for j in range(1, landing):
+            t = j / 2
+            expected[launch+j-1] = (v*t - g*t*(t+1)/2, v - g*t, proc)
+    # Two positions rounded to .001, plus float32 accumulation on this
+    # route (floor near 150). Speed is printed to four decimal places.
+    for k, row in enumerate(samples):
+        height, vy, proc = expected.get(k, (0., 0., None))
+        if (not abs(row[4] - floor - height) <= .002 or not abs(row[8] - vy) <= .0001
+                or (proc is not None and row[2] != proc)):
+            raise ValueError(f"level hop sample {k+1}: expected height {height:.4f}, vy {vy:.4f}, "
+                             f"procedure {proc}, got {row[4]-floor:.4f}, {row[8]}, {row[2]}")
+    print("PASS five level flights, vertical state at every half step and first floor contact")
 
 
 def check_motion(run, start, end):
@@ -247,29 +314,17 @@ def verify_switch(run, log, seconds):
 
 
 def compare(args):
-    # compare60 intersects dump names. A missing requested actor must not silently disappear.
-    options = []
-    for name in ("admp_spec", "admp_exact", "admp_require_spec", "state_word"):
-        for value in getattr(args, name):
-            options.extend(["--" + name.replace("_", "-"), value])
-    required = {name for names in args.admp_require_spec for name in names.split(",")}
-    if "all" in required:
-        required.remove("all")
-        dumps = {p.name for run in (args.baseline, args.run) for p in run.glob("*.admp")}
-        if not dumps:
-            raise ValueError("no actor dumps")
-        required.update(dumps)
-    required.update(name for names in args.admp_exact for name in names.split(","))
-    for name in sorted(required):
-        dump = name if name.endswith(".admp") else name + ".admp"
-        for run in (args.baseline, args.run):
-            if not name or Path(dump).name != dump or not (run / dump).stat().st_size:
-                raise ValueError(f"{run}: invalid or empty actor dump {dump}")
+    # Keep this mode explicit even if the capture omits a mode marker.
     verify(args.baseline / "steps.txt", baseline=True)
     cmd = [sys.executable, "-B", str(COMPARE), str(args.baseline), str(args.run)]
     if args.seconds is not None:
         cmd.append(str(args.seconds))
-    return subprocess.run(cmd + options).returncode  # 3 (time slack only) is a failure
+    cmd.append("--hybrid")
+    if args.hybrid_spec:
+        cmd.extend(["--hybrid-spec", str(args.hybrid_spec)])
+    else:
+        cmd.append("--uninterrupted")
+    return subprocess.run(cmd).returncode
 
 
 def main(argv=None):
@@ -289,12 +344,18 @@ def main(argv=None):
     stop.add_argument("--frames", type=int, help="require this many IDs from --start or --origin")
     p.add_argument("--passes", type=Path, help="also check WWHD_T60_TRACE file (distinct from Link trace.txt)")
     p.add_argument("--cadence-only", action="store_true", help="skip mode check for steps-only captures")
-    p.add_argument("--baseline", type=Path, help="30 Hz run directory for compare60")
+    p.add_argument("--baseline", type=Path, help="30 Hz common-time motion reference for compare60 --hybrid")
     p.add_argument("--seconds", type=int, help="compare60 scenario duration only, independent of ID bounds")
-    for flag in ("--admp-spec", "--admp-exact", "--admp-require-spec", "--state-word"):
-        p.add_argument(flag, action="append", default=[], help="forward to compare60 (repeatable)")
+    p.add_argument("--hybrid-spec", type=Path, help="scenario rules for the Hybrid comparator")
+    p.add_argument("--hops", action="store_true", help="check the level, unobstructed -Hops route against the original flight path")
     p.add_argument("--turn", action="store_true", help="check steady right-stick rotation in the default walking scenario")
     args = p.parse_args(argv)
+    if args.hops:
+        if not args.scenario or args.scenario < 9 or args.switch or args.turn or args.cadence_only:
+            p.error("--hops requires --scenario SECONDS (>=9) on the fixed-mode -Hops route")
+        args.actors = True
+    if args.cadence_only and args.baseline:
+        p.error("--baseline requires a verified Hybrid capture")
     if args.turn and (not args.scenario or args.scenario < 3 or not args.actors or args.switch):
         p.error("--turn requires --scenario SECONDS (>=3) --actors on the walking route")
     if args.peer and (not args.scenario or not args.actors or args.switch or args.cadence_only):
@@ -318,8 +379,7 @@ def main(argv=None):
             args.seconds = args.scenario
     if args.fps is not None and (args.cadence_only or not 60 <= args.fps <= 240):
         p.error("--fps needs a mode log and an output cap in 60..240 (gameplay always 60)")
-    if not args.baseline and (args.seconds is not None or args.admp_spec or args.admp_exact
-                              or args.admp_require_spec or args.state_word):
+    if not args.baseline and (args.seconds is not None or args.hybrid_spec):
         p.error("comparison options require --baseline")
     if args.seconds is not None and args.seconds <= 0:
         p.error("--seconds must be positive")
@@ -356,8 +416,16 @@ def main(argv=None):
                 check_motion(args.run, start - 1, end - 1)
                 if args.turn:
                     check_turn(args.run, start - 1)
+            if args.hops:
+                check_hops(args.run, samples["trace.txt"])
             if args.peer:
-                compare_caps(samples, args.peer, args.scenario)
+                scripts = [folder / "input.txt" for folder in (args.run, args.peer)]
+                if any(path.is_file() for path in scripts):
+                    a, b = ([[*line.split()] for line in path.read_text().splitlines() if line.strip()]
+                            for path in scripts)
+                    if a != b:
+                        raise ValueError("different scripted inputs across caps")
+                compare_caps(samples, args.peer, args.scenario, turn=args.turn, hops=args.hops)
         if args.baseline:
             return compare(args)
         return 0

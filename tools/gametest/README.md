@@ -1,7 +1,15 @@
 # Scripted comparison runs
 
-Two small tools to check that two builds (or two settings) play the same game, e.g. the decomp build
-against the normal build ([docs/decomp-build.md](../../docs/decomp-build.md)).
+These commands check legacy compatibility between builds or render settings. The identity tests compare
+the original 30 Hz logic, including when extra render frames are enabled. `HYBRID` (exit 5) means the
+input is outside that comparison's scope. `INTERP_OK=1` permits render interpolation only.
+
+For [Hybrid 60](../../docs/fork/hybrid-60.md), align the initial state and timed inputs. Check
+uninterrupted position, speed and timing against stock at common elapsed times and verify real
+half-step updates on the same path. Reject drift beyond bounds derived from rounding and trace
+precision. A changed outcome needs evidence of the first more precise interaction and its effects
+on both participants. Check damage, hit delivery, script triggers, safety and one-shot effects.
+A capture without that evidence leaves the scenario unverified.
 
 ```sh
 # one headless, muted run each (a copy of your save; the game boots, enters the game from the title
@@ -15,9 +23,11 @@ ALIGN=link python3 tools/gametest/compare.py runs/normal runs/decomp 20
 - `run_scenario.sh EXE GAME SAVE OUT END [VAR=value ...]`: the game runs with hidden windows, no
   audio and no host input, and is stopped when the script ends. Extra `VAR=value` arguments are passed
   to the game (scripted input `WWHD_TEST_STICK`, `WWHD_TEST_PRESS`, or the decomp build's debug
-  switches). `OUT/perf.txt` has the process CPU time and wall time.
+  switches). This capture command also serves `decomp/tools/true60/pair60.sh --hybrid`. `OUT/perf.txt`
+  has the process CPU time and wall time.
 - `compare.py A B [END]`: aligned at the scenario origin (`ALIGN=link`: at Link's first update, which
-  is robust against a different boot length). Exit status 0 when everything is identical. Runs that load
+  is robust against a different boot length). Exit status 0 when the compared evidence agrees. Trace
+  comparisons use the common recorded interval. Runs that load
   a portable state with `WWHD_TEST_FIXED_SEED` must have started that load the same way
   (`start_check.py`); otherwise it prints `BADSTART` and exits 3 (`START_CHECK=0` compares anyway).
 - Comparison runs play at 30 fps, with frame interpolation off from the start (`run_scenario.sh` and

@@ -114,6 +114,9 @@ jobs:
           python3 tools/test_shaderprep.py
           python3 -m unittest discover -s tools/bench -p "test_*.py"
 
+      - name: Legacy scenario tooling unit tests (synthetic traces)
+        run: python3 -B -m unittest discover -s tools/gametest -p "test_*.py"
+
       - name: Native Wayland startup (headless Weston, no GPU required)
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/wayland-issue309"

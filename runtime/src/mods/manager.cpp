@@ -1,4 +1,5 @@
 #include "manager.h"
+#include "../fork/hybrid_direct.h" // FORK
 #include "packages.h"
 #include "mods.h"
 #include "camera_mouse.h"
@@ -153,6 +154,9 @@ const Entry* find(std::string_view id) {
 }
 void load_saved() {
     if (!player_preferences()) return;
+#if WWHD_DECOMP
+    fork_camera::load();
+#endif
     for (const auto& entry : catalogue) {
         // An explicitly supplied zero also overrides a saved enabled preference.
         if (std::getenv(entry.startup_env) || (std::string_view(entry.id) == "target-letterbox" && std::getenv("WWHD_TARGET_LETTERBOX_MODE")) ||

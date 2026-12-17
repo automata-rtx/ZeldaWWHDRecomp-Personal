@@ -99,6 +99,9 @@ jobs:
           python tools/test_shaderprep.py
           python -m unittest discover -s tools/bench -p "test_*.py"
 
+      - name: Legacy scenario tooling unit tests (synthetic traces)
+        run: python -B -m unittest discover -s tools/gametest -p "test_*.py"
+
       # Issue #144: setup unpacks the compiler with \\?\ paths and stops early in a folder too deep for the
       # game. MSYS2's Python joins paths with "/" and keeps ordinary paths (setup.NATIVE_WINDOWS_PATHS);
       # the release's kind of Python (python.org, backslashes) really crosses MAX_PATH in the deep unpack test.

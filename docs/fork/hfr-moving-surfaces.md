@@ -1,5 +1,7 @@
 # Moving surfaces at high logic rates
 
+Historical True logic study. For Hybrid, use the [accuracy policy](hybrid-60.md#what-counts-as-correct).
+
 Original study of port `89264440` and decomp `5cefb0c`. See [Hybrid 60](hybrid-60.md) for implemented coverage and remaining limits.
 Game paths below start at `decomp/wwhd_src/`.
 
@@ -30,13 +32,11 @@ the Forbidden Woods flower's tilt (`include/d/t60_whole_carrier.h`).
    rationale see [physics substeps](https://box2d.org/documentation/md_simulation.html)
    and [bounded timesteps](https://gafferongames.com/post/fix_your_timestep/).
 2. **Separate continuous motion from decisions.** For predictable travel,
-   calculate the original endpoint once, advance real geometry through
-   the interval and land exactly at that endpoint. Evaluate turns along
-   their arcs. Keep timers, switch edges, sounds, random draws and
-   scripted arrivals at the original execution point. Avoid multiplying
-   `cLib_chaseF` by dt twice. For reactive floors, process contact changes
-   each step, preserve original-order weight decisions and check whether
-   the final position changes when later riders contribute.
+   derive the route from speed, elapsed time and the intended stops.
+   Evaluate turns along their arcs. Check timers and scripted arrivals
+   from their causes. Count switch edges and sounds per eligible event.
+   Avoid multiplying `cLib_chaseF` by dt twice. For reactive floors, process
+   contact changes each step and include all current riders in the load.
 3. **Give each collision surface its own history.** Track registration,
    actor identity, background slot, previous/current transform and the
    original interval's starting transform. Publish the collision mesh
@@ -102,13 +102,18 @@ contacts and releases to expose indirect calls missing from the scan.
   repeating 4/3/3 step schedule. Hlift's first acceleration from rest
   gives 0.3 units in the original. Four naive speed and position updates
   yield 0.1875. These are arithmetic checks only.
-- Extend `decomp/tools/verify/units/_t60/` to require intermediate mesh
-  movement. The existing Hmlif spec explicitly expects unchanged early
-  state. Check the original path and each supported step count.
-- Compare identical frame-boundary input at 30 Hz and high rates. Check
-  position, relative rider offset, heading, landing and departure, puzzle
-  state, callback order, sound and random counts. Include the unconverted
-  profile as a control. Reject timing slack as proof of exact agreement.
+- Keep `decomp/tools/verify/units/_t60/` scoped to legacy compatibility.
+  The existing Hmlif spec expects unchanged early state. Exercise actual
+  intermediate mesh movement independently in the Hybrid harness.
+- For Hybrid, first run the same route without a change in rider load.
+  Check travel, speed, yaw and stop times against the uninterrupted 30 Hz
+  route. Derive the half-step transform from the stock motion law and
+  verify the collision mesh there. Reject drift beyond justified rounding
+  bounds. Finer integration that changes Hlift's first 0.3 units fails.
+- With timed input, verify any changed boarding or release against the
+  swept paths of both rider and surface. Trace that contact to any changed
+  outcome. Check rider offset, heading, puzzle state, delivery order and
+  one-shot effects.
   Reuse the Kita landing, Windfall gondola 3 and Helmaroc stair cases
   documented in `include/true60.h`. Their historical results cover the old
   timing and cannot establish improved responsiveness.

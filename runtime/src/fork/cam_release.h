@@ -14,6 +14,7 @@
 //
 // Switch: WWHD_FORK_CAM_RELEASE (default 1; 0: upstream's 0.5-then-0 rule).
 #pragma once
+#include <cmath>
 #include <cstdlib>
 
 namespace fork::cam_release {
@@ -31,6 +32,24 @@ struct State {
     double release = 0.0;  // the newest step's time (30 Hz frames) on the last turned step
     float w = 0.0f;        // the weight of the newest direction
 };
+
+// Hybrid draws between real camera samples. Fade the lead on that same
+// timeline so the handoff cannot skip alternate displays on release.
+inline float display(State& s, bool manual, double tn, double world) {
+    if (manual) {
+        s = {false, tn, 1.f};
+    } else if (s.w > 0.f) {
+        // The centre follows whole-frame endpoints. A midpoint stop
+        // reaches that curve only at the following endpoint.
+        const double elapsed = world - std::ceil(s.release);
+        if (elapsed >= 2 || tn - s.release > 3 || tn < s.release) s = {};
+        else {
+            s.tail = true;
+            if (elapsed > 0) s.w = float(1. - .5 * elapsed);
+        }
+    }
+    return s.w;
+}
 
 // Once per new newest step. manual: the stick turns the camera on that step; tn: that step's time; world: the time the
 // camera is drawn at on this pass (W); n: steps per 30 Hz frame. Returns the weight of the newest direction.

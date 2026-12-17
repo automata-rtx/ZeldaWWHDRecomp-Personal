@@ -26,8 +26,13 @@
 //   the ledge (procHangClimb) instead of dropping from the top.
 // - Real ivy behaves exactly as before (no stamina). With the mod off every hook calls the
 //   original code and nothing else.
-// - Stamina is counted per 30 Hz logic step.
+// - Stamina uses 30 Hz units. Hybrid charges the duration Link executed.
 #include "guest_addr.h"
+#include "fork/wall_climb.h"
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#include "t60/t60.h"
+#endif
 #include "mods/climb.h"
 #include "mods/mod_stages.h"
 #include "port_points.h"
@@ -267,7 +272,16 @@ extern "C" void hook_0240CDD0(Cpu* c) {
         g_prev_proc = -1;
         return;
     }
-    const float step = 1.0f / 30.0f;  // seconds: one 30 Hz logic step
+    // Inside fpcEx_Execute so dt includes any whole-step carrier/climb hold.
+#if WWHD_DECOMP
+    const bool split = fork::hybrid::active() && fork::hybrid::step() && wwhd_t60_dt == 0.5f;
+    const uint32_t stamp = wwhd_t60_step_counter;
+#else
+    const bool split = false;
+    const uint32_t stamp = 0;
+#endif
+    static fork::wall_climb::Amount stamina, climb, block, ground, hud;
+    const float step = 1.0f / 30.0f;
     int proc = (int)ld32(self + kCurProc);
     uint32_t mode = ld32(self + kModeFlg);
     bool midair = (mode & kModeMidair) != 0, swim = (mode & kModeSwim) != 0;
@@ -280,10 +294,10 @@ extern "C" void hook_0240CDD0(Cpu* c) {
         g_climb_time = 0;
         LOG("[climb] grab (proc %#x, %s wall) at y=%.1f, stamina %.2f", proc, g_fake ? "plain" : "ivy", y, st);
     }
-    if (climbing) g_climb_time += step;
+    if (climbing) g_climb_time = climb.add(g_climb_time, step, split, stamp);
     if (climbing && g_fake) {
         bool moving = std::fabs(u32_as_f32(ld32(self + kFrameRate))) > 0.01f;
-        st -= step / climb_seconds() * (moving ? 1.0f : kIdleDrain);
+        st = stamina.add(st, -step / climb_seconds() * (moving ? 1.0f : kIdleDrain), split, stamp);
         if (st <= 0) {
             st = 0;
             if (!g_exhausted) LOG("[climb] out of stamina at y=%.1f (+%.1f)", y, y - g_y0);
@@ -306,14 +320,16 @@ extern "C" void hook_0240CDD0(Cpu* c) {
         }
         g_fake = false;
     }
-    if (g_block_time > 0) g_block_time -= step;
+    if (g_block_time > 0) g_block_time = block.add(g_block_time, -step, split, stamp);
     if (!climbing && !midair && !is_hang(proc)) {  // landed (or swimming): may grab again
         if (g_block_time <= 0) g_block = false;
     }
     if (!climbing && !midair && !swim && !is_hang(proc)) {  // on solid ground: refill
-        g_ground_time += step;
-        if (g_ground_time >= kRefillDelay && st < 1.0f) {
-            st += step / kRefillSeconds;
+        g_ground_time = ground.add(g_ground_time, step, split, stamp);
+        // Stock includes the tick that reaches the threshold. Divide that
+        // tick's refill over both halves, starting after eight full ticks.
+        if (g_ground_time >= kRefillDelay - (split ? step * 0.5f : 0.0f) && st < 1.0f) {
+            st = stamina.add(st, step / kRefillSeconds, split, stamp);
             if (st >= 1.0f) {
                 st = 1.0f;
                 g_exhausted = false;
@@ -326,9 +342,10 @@ extern "C" void hook_0240CDD0(Cpu* c) {
     float a = g_alpha;
     bool show = (climbing && g_fake) || st < 1.0f;
     if (show) g_hud_hold = 1.0f;
-    else if (g_hud_hold > 0) g_hud_hold -= step;
+    else if (g_hud_hold > 0) g_hud_hold = hud.add(g_hud_hold, -step, split, stamp);
     float target = (show || g_hud_hold > 0) ? 1.0f : 0.0f;
-    a += (target - a) * std::min(1.0f, step * 8.0f);
+    const float fade = std::min(1.0f, step * 8.0f);
+    a += (target - a) * (split ? 1.0f - std::sqrt(1.0f - fade) : fade);
     if (target == 0 && a < 0.01f) a = 0;
     g_alpha = a;
     g_prev_proc = proc;

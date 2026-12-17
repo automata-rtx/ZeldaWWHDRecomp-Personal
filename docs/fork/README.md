@@ -3,6 +3,12 @@
 The working branch is **pre-release**. Development targets the Windows Vulkan
 renderer and the decomp build. Start with the [build instructions](build.md).
 
+For experimental [Hybrid 60](hybrid-60.md#what-counts-as-correct), the ideal
+1000 Hz simulation follows the original 30 Hz trajectory, speed, timing and
+rules during uninterrupted play. Check real gameplay updates along that path
+between original ticks. Reject drift beyond justified numerical bounds.
+Accept a changed outcome only when a more precise interaction explains it.
+
 | Feature | Where to find it |
 |---|---|
 | [Character lighting](lighting.md) | **F1 → Graphics → Character lighting**. Press **F8** to compare with the original while playing. |
@@ -10,9 +16,12 @@ renderer and the decomp build. Start with the [build instructions](build.md).
 | [3× bloom](bloom.md) | **Graphics → Effects → 3x bloom resolution**. Bloom strength is separate. |
 | [Movement and camera](hfr-play-issues.md) | **Graphics → Frame rate**. Select true logic for the running pose and free camera switches. |
 | [Hybrid 60 Hz](hybrid-60.md) | **F1 → Graphics → Frame rate → Hybrid 60 Hz (experimental)**. Choose an output cap. Uncheck to restore your previous rate. |
+| [Hybrid camera](hfr-play-issues.md#right-stick-timing) | **Controls → Camera → Direct right-stick camera** defaults on in Hybrid. Other modes keep their own setting. |
 | [Stick timing](hfr-play-issues.md#right-stick-timing) | Free camera and aiming use elapsed time in true-logic play. No sensitivity change is needed when switching rates. |
 | [Sky, waves and camera release](hfr-sky-sea.md) | Enabled by default. Disable unchanged-draw replay when comparing sky and water. |
 | [Controller gyro](controller-gyro.md) | **Controls → Controller → Gyro**. Select the controller and check both sensor streams. |
+
+See [Hybrid coverage](hybrid-60.md#implementation-and-coverage), [remaining 30 Hz work](hybrid-60.md#remaining-original-rate-work) and [forward thrusts](hybrid-60.md#known-behavior-forward-thrusts) for current gameplay limits.
 
 True logic still mixes high-rate updates with 30 Hz game systems. See
 [how timing works](hfr-world-first.md) for the limits. [DLSS and DLAA](dlss.md)

@@ -113,6 +113,7 @@ T60_EXPORT int wwhd_t60_in_step_word(uint32_t state, uint32_t offset, uint32_t* 
 }
 // Step counter (true60.h t60_step_counter): +1 per logic step (fapGm_Execute); here so that every game unit reads one counter
 T60_EXPORT uint32_t wwhd_t60_step_counter = 0;
+T60_EXPORT uint32_t wwhd_fork_hit_stop_steps = 0; // FORK: shared by the scene and enemy timer units
 T60_EXPORT uint32_t wwhd_t60_frame = 0;
 // test aid WWHD_TEST_RNG_KEYED (t60_test_rng.cpp): the process whose execute runs (its guest address) (decomp f_pc_executor.cpp
 // fpcEx_Execute sets it around fpcBs_Execute in the game build; 0 outside an execute)

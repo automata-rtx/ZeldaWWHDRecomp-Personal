@@ -2,7 +2,7 @@
 // procedures own the counters, note scheduling and transition decisions.
 #pragma once
 struct Note {
-    u32 frame;
+    u32 sample;
     int index, direction;
     bool operator==(const Note&) const = default;
 };
@@ -10,7 +10,7 @@ struct {
     int direction, meter, status = 1, ambient, matches, matched, cuts, saves, resets, exits;
     bool closed;
     u8 button;
-    u32 playFrame, melodyFrame;
+    u32 playSample, melodySample, ambientFrame, closureRead;
     std::vector<Note> beats, judges;
 } tact;
 // Synthetic song 0 and note tables. No ROM/audio data. The real instrument
@@ -62,6 +62,7 @@ struct { gabi::Local<int> mpPad; } l_pad;
 struct Message { int mMessageSend; };
 struct { gabi::Local<Message> mpManager; } l_messageManager;
 constexpr u32 daPyRFlg0_TACT_INPUT = 1;
+namespace Link08 { enum { daPyProc_TACT_WAIT_e = 1, daPyProc_TACT_PLAY_e }; }
 struct daPy_lk_c {
     s16 mProcVar0 = -1, mProcVar1 = -1, mProcVar2{}, mProcVar3{}, mProcVar4{}, mProcVar5{};
     s32 mProcVar6 = -1, mProcVar7 = -1;
@@ -75,13 +76,18 @@ struct daPy_lk_c {
     struct { bool ChkGroundHit() { return true; } } mAcch;
     BOOL procTactWait();
     BOOL procTactPlay();
+    s32 getTactMusic();
     void procTactPlay_init(int song, int warp, int noMsg) {
-        CHECK(song == 0 && warp && !noMsg && !tact.playFrame && substep == 1);
-        tact.playFrame = l_frameCounter;
+        CHECK(song == 0 && warp && !noMsg && !tact.playSample);
+        tact.playSample = physicalSample();
     }
     BOOL procTactPlayEnd_init(int) { CHECK(false); }
     void endDemoMode() { ++tact.exits; }
-    bool checkEndMessage(u32 id) { CHECK(id == 99); return tact.closed; }
+    bool checkEndMessage(u32 id) {
+        CHECK(id == 99);
+        if (tact.closed) tact.closureRead = physicalSample();
+        return tact.closed;
+    }
     u32 resetFlg0() { return flags; }
     void setResetFlg0(u32 v) { flags = v; }
     bool checkTactSongUsable() { return true; }
@@ -118,30 +124,35 @@ void Link07_tactSetVolume(float) {}
 void Link07_tactSetBeat(int meter) { instrument.setBeat(meter); }
 void Link07_tactReset() {}
 void Link07_tactArmSoundPlay(int) {}
-void Link07_tactAmbientPlay() { CHECK(substep == 1); ++tact.ambient; }
+void Link07_tactAmbientPlay() {
+    CHECK(tact.ambientFrame != l_frameCounter);
+    tact.ambientFrame = l_frameCounter;
+    ++tact.ambient;
+}
 int Link07_tactGetBeatWord() { return instrument.mBeat; }
 int Link07_tactGetBeatSignedWord() { return instrument.mBeat; }
 double Link07_tactGetBeatFramesUnrounded() { return instrument.mBeatFrames; }
 void Link07_tactMetronomePlay(int index, int dir) {
-    CHECK(substep == 1);
-    tact.beats.push_back({l_frameCounter, index, dir});
+    tact.beats.push_back({physicalSample(), index, dir});
     CHECK(instrument.metronomePlay(index, dir) == -1);
 }
 int Link07_tactJudge(int index, int dir) {
-    CHECK(substep == 1);
-    tact.judges.push_back({l_frameCounter, index, dir});
+    tact.judges.push_back({physicalSample(), index, dir});
     return instrument.judge(index, dir);
 }
 void Link07_seStartSystem(int id) {
-    CHECK(substep == 1);
+    CHECK(tact.ambientFrame == l_frameCounter);
     if (id == Link07::JA_SE_WTAKT_MATCH_SIGNAL) ++tact.matches;
     else { CHECK(id == Link07::JA_SE_TAKT_MATCHED); ++tact.matched; }
 }
 void Link07_tactMelodyPlay(int song) {
-    CHECK(song == 0 && !tact.melodyFrame && substep == steps);
-    tact.melodyFrame = l_frameCounter;
+    CHECK(song == 0 && !tact.melodySample);
+    tact.melodySample = physicalSample();
 }
 void Link07_saveTactSongResult(u32, u32 song) { CHECK(song == 0); ++tact.saves; }
-u32 Link07_messageStatus(u32) { return tact.status; }
+u32 Link07_messageStatus(u32) {
+    if (tact.status == 0x12) tact.closureRead = physicalSample();
+    return tact.status;
+}
 void Link07_setMessageStatus(u32, int status) { tact.status = status; }
 fopAc_ac_c* fopAcIt_Judge(u32, u32*) { CHECK(false); }

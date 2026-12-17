@@ -1,0 +1,676 @@
+// Enemy decision fixture. The generated include supplies the real actor code.
+// Only inputs, memory, tuning, arithmetic primitives and engine calls live here.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <type_traits>
+#include <unordered_map>
+#include "true60.h"
+
+using u32 = uint32_t;
+using s8 = int8_t;
+using u8 = uint8_t;
+using s32 = int32_t;
+using s16 = int16_t;
+using u16 = uint16_t;
+using f32 = float;
+using BOOL = int;
+template<class T> using be = T;
+enum { BK_ACTION_STAND=1, BK_ACTION_STAND2=2 };
+enum { FALSE, TRUE, ACTION_JYUNKAI, BK_ACTION_FIGHT_RUN=4, ACTION_FIGHT_RUN=4, ACTION_FIGHT = 5,
+       ACTION_B_NIGE, BK_ACTION_B_NIGE, ACTION_NAGE, dRes_INDEX_BK_BCK_BK_BIKKURI_e,
+       JA_SE_CV_BK_FOUND_LINK, JA_SE_CV_MO_FIND_ENEMY, dRes_INDEX_TN_BCK_AKIDUKU1_e };
+namespace J3DFrameCtrl { enum { EMode_NONE }; }
+float wwhd_t60_dt;
+u32 wwhd_t60_tick30, wwhd_t60_steps, wwhd_t60_first, wwhd_t60_stepk, wwhd_t60_step_counter;
+unsigned hybrid = 1, frame;
+extern "C" unsigned wwhd_fork_hybrid() { return hybrid; }
+static std::unordered_map<u32,u32> latches;
+extern "C" void wwhd_t60_latch_set(u32 address,u32 tag) { latches[address] = tag; }
+extern "C" int wwhd_t60_latch_pending(u32 address,u32 tag) {
+    auto i = latches.find(address);
+    if (i == latches.end()) return 0;
+    if (i->second == tag) return 1;
+    latches.erase(i);
+    return 0;
+}
+#define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"%s:%d step %u: %s\n",__FILE__,__LINE__,t60_step_counter(),#x); std::exit(1); } } while (0)
+
+struct cXyz {
+    float x{}, y{}, z{};
+    cXyz get() const { return *this; }
+    void copy(const cXyz& v) { *this=v; }
+};
+using Vec3f = cXyz;
+struct fopAc_ac_c {
+    u32 mBsPcId = 42;
+    float speedF{}, grabWear{};
+    struct { cXyz pos; struct { s16 y{}; } angle; } current{};
+};
+fopAc_ac_c linkActor;
+static constexpr u32 kT60PauseTimer=0x101EACB6;
+static s8 currentStop,projectedStop;
+static bool sceneFirst=true;
+static bool t60_scene_first() { return sceneFirst; }
+static s8 t60_pause_timer_this_frame() { return projectedStop; }
+namespace gabi {
+template<class T> T load(u32 addr) { CHECK(addr==kT60PauseTimer); return T(currentStop); }
+template<class T> struct Local {
+    T v{};
+    T* operator->() { return &v; }
+    T& operator*() { return v; }
+    T* get() { return &v; }
+    operator T*() { return &v; }
+};
+u32 ea(const void* p) { return u32(uintptr_t(p)); }
+template<class T> T* at(u32 a) {
+    if constexpr (std::is_same_v<T,cXyz>) {
+        CHECK(a == ea(&linkActor) + 0x314);
+        return &linkActor.current.pos;
+    } else {
+        CHECK(a == ea(&linkActor));
+        return &linkActor;
+    }
+}
+float fmadds(float x,float y,float z) { return std::fma(x,y,z); }
+}
+#include "d/actor/d_a_bk_hybrid.h"
+uint32_t wwhd_fork_hit_stop_steps;
+
+struct Reaction {
+    s16 mAction = BK_ACTION_FIGHT_RUN, mMode = 3;
+    int mPlayerInView{};
+    fopAc_ac_c* mpLookTarget{};
+};
+struct tn_class : fopAc_ac_c {
+    Reaction mDamageReaction;
+    float mPlayerDistance{}, mPlayerHeightDistance{};
+    s16 mTargetAngle{}, mMoveTargetTimer{}, mCountDownTimers[5]{0,100};
+    int mHasWepon = 1, mWeponSearchGaveUp{}, mRangeOrFrozenAnim=255;
+    cXyz mMoveTargetPos;
+};
+struct bk_class : fopAc_ac_c {
+    struct : Reaction { cXyz mJntPos[21]; } dr;
+    struct { cXyz position; } attention_info;
+    struct { cXyz pos; } home;
+    int mJumpStep{}, mJumpMove{}, mHoldWeapon=1, mOshiCount{};
+    float mPlayerDistance{};
+    s16 mTimers[5]{}, mSideStepTimer{}, mHeadAngleY{}, mTargetAngleY{};
+    int mType{}, mSightRangePrm=255;
+    cXyz eyePos;
+};
+struct mo2_class {
+    fopAc_ac_c actor;
+    Reaction mDamageReaction;
+    float mTargetDist{}, mTargetDistY{};
+    s16 mTimers[5]{}, mSideStepTimer{}, mTargetAngleY{}, mSoundTargetTimer{};
+    int mbHasInnateWeapon=1, mWeaponSearchGaveUp{}, mMode{};
+    cXyz mSoundTargetPos;
+};
+struct { float mAttackRange=250, mFightRange=400, mAttackChance=75, mFightStepSpeed=0, mNoticeRange=1000; int mAttackCheckDelay=30; } l_tnHIO;
+struct { float mAttackDist=375, mFightDist=575, mAttackChance=80, mSearchDist=1250; int mAttackCheckWait=15, mViewAngle=12740; } moveHIO;
+struct {
+    float mAttackDist=400, mFightDist=240, mAttackChance=50, mNoticeDist=1000;
+    int mAttackChanceWait=35, mViewAngle=0x6590, mViewHeight=300;
+    float mViewBoxHalfX=500, mViewBoxHalfY=300, mViewBoxBack=-125, mViewBoxFront=500;
+} boko;
+auto& l_bkHIO() { return boko; }
+u32 bk_t60_frame_tag() { return frame; }
+float tn_sqrtf(float x) { return std::sqrt(x); }
+float std_sqrtf(float x) { return std::sqrt(x); }
+s16 cM_atan2s(float x,float z) { return s16(std::atan2(x,z)*32768/3.141592653589793); }
+void cXyz_mi(cXyz* a,cXyz* d,cXyz* b) { *d = {a->x-b->x,a->y-b->y,a->z-b->z}; }
+float PSVECSquareMag(cXyz* v) { return v->x*v->x+v->y*v->y+v->z*v->z; }
+namespace tn_abi { void subtractPosition(cXyz* a,cXyz* d,cXyz* b) { cXyz_mi(a,d,b); } }
+void cLib_addCalc2(float* speed,float goal,float,float) { CHECK(*speed == goal); }
+bool tn_combatDefensiveReaction(tn_class*,fopAc_ac_c*,float,float) { CHECK(false); }
+void tn_combatObstacles(tn_class*) { CHECK(false); }
+fopAc_ac_c* dComIfGp_getPlayer(int) { return &linkActor; }
+bool blocked, charge;
+int views, rolls;
+float draw;
+int search_sp() { return 0; }
+float daPy_getGrabWearTimer(fopAc_ac_c* player) { return player->grabWear; }
+struct dBgS_LinChk_l { cXyz from, to; };
+void dBgS_LinChk_ct(dBgS_LinChk_l*) {}
+void dBgS_LinChk_dt(dBgS_LinChk_l*) {}
+void dBgS_LinChk_Set_l(dBgS_LinChk_l* line,cXyz* from,cXyz* to,bk_class* owner) {
+    CHECK(owner->dr.mpLookTarget==&linkActor);
+    *line={*from,*to};
+}
+// Vertical rectangle perpendicular to z. All test coordinates are dyadic.
+double wallZ=200, wallLeft=-100, wallRight=100;
+dBgS_LinChk_l ray;
+bool LineCross(dBgS_LinChk_l* line) {
+    ++views;
+    ray=*line;
+    const auto [a,b]=ray;
+    CHECK(a.z<wallZ && b.z>wallZ);
+    const double t=(wallZ-a.z)/(b.z-a.z);
+    const double x=a.x+t*(b.x-a.x), y=a.y+t*(b.y-a.y);
+    return blocked && x>=wallLeft && x<=wallRight && y>=0 && y<=300;
+}
+int REG0_S(int) { return 0; }
+float REG0_F_(int) { return 0; }
+int ground_4_check(bk_class*,int,int,float) { CHECK(false); }
+int calc_mtx() { return 0; }
+void cMtx_YrotS(int,int angle) { CHECK(!angle); }
+void MtxPosition(cXyz* from,cXyz* to) { *to=*from; }
+float REG_F(int,int) { return 0; }
+bool tn_checkCutCharge(fopAc_ac_c*) { return charge; }
+void path_check(tn_class*) {}
+void wait_set(tn_class*) {}
+int paths;
+void path_check(bk_class* a,int mode) { CHECK(!mode && !a->dr.mAction && !a->dr.mMode); ++paths; }
+void to_jyunkai(mo2_class* a,int) { a->mDamageReaction.mAction=ACTION_JYUNKAI; a->mDamageReaction.mMode=0; }
+float cM_rndF(float n) { CHECK(n==100 && t60::tick30()); ++rolls; return draw; }
+int sounds, animations, moveJailMode;
+namespace mo2Move { struct Sound { cXyz field_0x0; }; }
+u8* dKy_Sound_get() { CHECK(false); }
+int REG_S(int,int) { return 0; }
+int get_view_H(tn_class*) { return 23000; }
+bool daTn_checkNearbyBomb(tn_class*) { CHECK(t60::tick30()); return false; }
+bool daBk_bomb_view_check(bk_class*) { CHECK(t60::tick30()); return false; }
+void tn_playBombReactionSound(tn_class*,int n) { CHECK(t60::tick30() && n==0x4885); ++sounds; }
+void fopAcM_monsSeStart_mv(bk_class*,int,int) { CHECK(t60::tick30()); ++sounds; }
+void fopAcM_monsSeStart(fopAc_ac_c*,int,int) { CHECK(t60::tick30()); ++sounds; }
+template<class A> void anm_init(A*,int,float,int,float,int) { CHECK(t60::tick30()); ++animations; }
+template<class A> bool visible(A* a,cXyz* at,s16 angle,int limit) {
+    CHECK(at==&linkActor.current.pos);
+    ++views;
+    a->mDamageReaction.mPlayerInView=!blocked && std::abs(angle)<limit;
+    return a->mDamageReaction.mPlayerInView;
+}
+bool daTn_player_view_check(tn_class* a,cXyz* at,s16 angle,int limit) { return visible(a,at,angle,limit); }
+bool daMo2_player_view_check(mo2_class* a,cXyz* at,s16 angle,int limit) { return visible(a,at,angle,limit); }
+
+#include "decisions.inc"
+void sense(tn_class* a) { tn_updateMovementTarget(a,&linkActor); }
+Reaction& state(tn_class& a) { return a.mDamageReaction; }
+Reaction& state(mo2_class& a) { return a.mDamageReaction; }
+Reaction& state(bk_class& a) { return a.dr; }
+s16& timer(tn_class& a) { return a.mCountDownTimers[3]; }
+s16& timer(mo2_class& a) { return a.mTimers[4]; }
+s16& timer(bk_class& a) { return a.mTimers[4]; }
+float distance(tn_class& a) { return a.mPlayerDistance; }
+float distance(mo2_class& a) { return a.mTargetDist; }
+float distance(bk_class& a) { return a.mPlayerDistance; }
+
+template<class F> void tick(F fn, unsigned steps=2) {
+    ++frame;
+    wwhd_t60_steps=steps;
+    for (unsigned i=1;i<=steps;++i) {
+        wwhd_t60_stepk=i;
+        wwhd_t60_first=i==1;
+        wwhd_t60_tick30=i==steps;
+        t60_set_dt(t60_step_dt());
+        fn(i);
+        finishPhysicalStep();
+    }
+}
+
+template<class Enemy> void combat(float radius,int delay,float chance) {
+    // Tangent pass at 12 units per original tick. Squared doubles give
+    // exactly one valid sample. Offset 1/64 exceeds 500 float ulps here.
+    for (int phase : {1,2}) for (float bias : {-.015625f,0.f,.015625f}) {
+        Enemy a;
+        rolls=0; draw=chance-1;
+        tick([&](int i) {
+            const double x=6*(i-phase), z=radius+62.5+bias;
+            const bool hit=x*x+z*z < (radius+62.5)*(radius+62.5);
+            CHECK(hit==(i==phase && bias<0));
+            linkActor.current.pos={float(x),0,float(z)};
+            count(&a); sense(&a);
+            CHECK((distance(a)<radius+62.5)==hit);
+            fight(&a);
+            const bool commit=i==2 && bias<0;
+            CHECK(rolls==int(commit) && timer(a)==(commit ? delay : 0));
+            CHECK(state(a).mAction==(commit ? ACTION_FIGHT : BK_ACTION_FIGHT_RUN));
+            CHECK(state(a).mMode==(commit ? 0 : 3));
+        });
+    }
+    for (bool leave : {false,true}) {
+        Enemy a;
+        rolls=0; draw=chance;
+        for (int n=0;n<=delay;++n) {
+            tick([&](int i) {
+                // On the expiry tick the midpoint is still inside cooldown.
+                linkActor.current.pos={0,0,radius+(leave && n==delay && i==2 ? 64.f : 62.f)};
+                count(&a); sense(&a); fight(&a);
+                const bool due=n==delay && i==2 && !leave;
+                CHECK(rolls==(n==0 && i==1 ? 0 : 1+int(due)));
+                CHECK(timer(a)==(rolls==0 ? 0 : due ? delay : delay-n));
+                CHECK(state(a).mMode==3);
+            });
+        }
+        if (leave) {
+            draw=chance-1;
+            tick([&](int i) {
+                linkActor.current.pos.z=radius+(i==1?62.f:64.f);
+                count(&a); sense(&a); fight(&a);
+            });
+            CHECK(rolls==2 && timer(a)==delay && state(a).mAction==ACTION_FIGHT);
+        }
+    }
+    // Last blocked half-step, then a real re-entry. A side-step count
+    // reaching two is eligible only at the end of the tick. A Darknut
+    // whose combat mode expired no longer reaches the range tail.
+    {
+        Enemy a;
+        rolls=0; draw=0;
+        if constexpr (std::is_same_v<Enemy,tn_class>) a.mCountDownTimers[1]=1;
+        else a.mSideStepTimer=3;
+        tick([&](int i) {
+            linkActor.current.pos={0,0,radius+(i==1?62.f:64.f)};
+            count(&a); sense(&a);
+            if constexpr (std::is_same_v<Enemy,tn_class>) {
+                if (i==2) { CHECK(state(a).mMode==2); return; }
+            }
+            fight(&a);
+        });
+        CHECK(!rolls && timer(a)==0);
+        state(a).mMode=3;
+        if constexpr (std::is_same_v<Enemy,tn_class>) a.mCountDownTimers[1]=20;
+        tick([&](int i) {
+            linkActor.current.pos.z=radius+(i==1?62.f:64.f);
+            count(&a); sense(&a); fight(&a);
+        });
+        CHECK(rolls==1 && timer(a)==delay);
+    }
+    // A cancelled sample, changed process, mode, or skipped end must not replay.
+    for (int cancel=0;cancel<5;++cancel) {
+        Enemy a;
+        rolls=0; draw=0;
+        tick([&](int i) {
+            linkActor.current.pos={0,0,radius+(i==1?62.f:64.f)};
+            if (i==2) {
+                if (cancel==0) ++linkActor.mBsPcId;
+                if (cancel==1) state(a).mMode=4;
+                if (cancel==2) return;
+                if (cancel==3) timer(a)=3;
+                if (cancel==4) {
+                    if constexpr (std::is_same_v<Enemy,mo2_class>) ++a.actor.mBsPcId;
+                    else ++a.mBsPcId;
+                }
+            }
+            count(&a); sense(&a);
+            if constexpr (std::is_same_v<Enemy,tn_class>) {
+                if (cancel==1 && i==2) { tn_combatRangeTransition(&a,&linkActor); return; }
+            }
+            fight(&a);
+        });
+        state(a).mMode=3;
+        tick([&](int i) { sense(&a); if (i==2) fight(&a); });
+        CHECK(!rolls);
+    }
+    if constexpr (!std::is_same_v<Enemy,bk_class>) {
+        Enemy a;
+        rolls=0;
+        tick([&](int i) {
+            // The horizontal and vertical tests must pass simultaneously.
+            linkActor.current.pos={0,i==1 ? 250.f : 249.f,radius+(i==1?62.f:64.f)};
+            count(&a); sense(&a); fight(&a);
+        });
+        CHECK(!rolls);
+        tick([&](int i) {
+            linkActor.current.pos={0,i==1 ? 249.f : 250.f,radius+(i==1?62.f:64.f)};
+            count(&a); sense(&a); fight(&a);
+        });
+        CHECK(rolls==1 && state(a).mAction==ACTION_FIGHT);
+    }
+    hybrid=0;
+    for (int steps : {1,2,4}) {
+        Enemy a;
+        rolls=0;
+        tick([&](int i) {
+            linkActor.current.pos={0,0,radius+(i==1?62.f:64.f)};
+            count(&a); sense(&a); fight(&a);
+        },steps);
+        CHECK(rolls==(steps==1));
+    }
+    hybrid=1;
+}
+
+template<class Enemy> void alert(float range) {
+    for (int phase : {1,2}) for (bool wall : {false,true}) {
+        Enemy a;
+        state(a).mAction=ACTION_JYUNKAI;
+        blocked=wall; sounds=views=0;
+        tick([&](int i) {
+            linkActor.current.pos={float(12*(i-phase)),0,range-.015625f};
+            sense(&a); patrol(&a);
+            const bool due=!wall && i==2;
+            CHECK(views==int(i>=phase) && sounds==int(due));
+            CHECK(state(a).mAction==(due ? ACTION_FIGHT_RUN : ACTION_JYUNKAI));
+            CHECK(state(a).mMode==(due ? (std::is_same_v<Enemy,tn_class> ? -10 : 0) : 3));
+        });
+    }
+}
+
+template<class Enemy> void stand() {
+    for (int phase : {1,2}) for (int delay : {0,1}) {
+        Enemy a;
+        auto& timers=[&]() -> auto& {
+            if constexpr (std::is_same_v<Enemy,tn_class>) return a.mCountDownTimers;
+            else return a.mTimers;
+        }();
+        state(a).mAction=0;
+        timers[1]=0; timers[2]=delay;
+        blocked=false; sounds=animations=0;
+        tick([&](int i) {
+            linkActor.current.pos={float(8*(i-phase)),0,499.984375f};
+            count(&a); sense(&a); stand_sight(&a);
+            const bool due=i==2 && (phase==2 || !delay);
+            CHECK(animations==int(due) && sounds==int(due));
+            CHECK(state(a).mMode==(due ? 20 : 3) && timers[1]==(due ? 30 : 0));
+        });
+    }
+}
+
+static void pursuitSight() {
+    // Mode 5 strafe at 20 per frame. At half-step time h the simultaneous
+    // ray halfway to Link crosses x=(10h +/- 6h)/2. It stays clear of x<=-5
+    // (2h) or enters x>=10 at h=1.25 (8h). Link moves first, so the
+    // actual checks cross at -3,-1 or 3,11. A stale eye gives -6 or 6.
+    for (bool right : {true,false}) for (bool close : {false,true}) {
+        const float dx=right ? 6.f : -6.f;
+        wallZ=close ? 80 : 200; // close also runs the push-back sight check
+        bk_class a;
+        a.dr.mMode=5;
+        a.dr.mPlayerInView=1;
+        a.eyePos={0,125,0};
+        a.mTimers[1]=16;
+        a.mTimers[4]=9;
+        blocked=true;
+        wallLeft=right ? 10 : -100;
+        wallRight=right ? 100 : -5;
+        paths=views=rolls=0;
+        tick([&](int i) {
+            linkActor.current.pos={dx*i,0,float(2*wallZ)};
+            bk_t60_calc_keep(&a);
+            BkT60CalcPublish publish{&a};
+            const auto before=bk_t60_ai_state(&a);
+            count(&a);
+            bk_t60_calc_restore(&a);
+            CHECK(!bk_t60_ai_held(&a));
+            sense(&a);
+            fight(&a);
+            pursuit(&a,before);
+            bk_t60_ai_note(&a,before);
+            const bool lost=right && i==2;
+            CHECK(paths==int(lost) && a.dr.mAction==(lost ? 0 : BK_ACTION_FIGHT_RUN));
+            CHECK(a.dr.mMode==(lost ? 0 : 5) && a.dr.mPlayerInView==!lost);
+            CHECK(a.mOshiCount==int(close && !lost && i==2));
+            CHECK(views==i+int(close && i==2));
+            CHECK(ray.from.x==10*(i-1) && ray.from.y==125 && ray.from.z==0);
+            CHECK(ray.to.x==dx*i && ray.to.y==75 && ray.to.z==2*wallZ);
+            CHECK(a.mTimers[1]==15 && a.mTimers[4]==8 && !rolls);
+            CHECK(a.eyePos.x==0 && linkActor.current.pos.y==0);
+            // Model calculation after dispatch. Publication hides this
+            // midpoint from other actors until the closing calculation.
+            a.current.pos.x=a.eyePos.x=float(10*i);
+            publish.calculated=true;
+        });
+        CHECK(a.eyePos.x==20);
+    }
+    // A narrow post blocks just one sample. Disengage immediately, hold
+    // the new action through this pair and allow a fresh patrol sighting.
+    wallZ=200; wallLeft=-1; wallRight=1;
+    for (int phase : {1,2}) {
+        bk_class a;
+        a.eyePos={0,125,0};
+        a.dr.mPlayerInView=1;
+        a.mTimers[1]=12;
+        paths=views=0;
+        tick([&](int i) {
+            linkActor.current.pos={float(8*(i-phase)),0,400};
+            const auto before=bk_t60_ai_state(&a);
+            count(&a);
+            CHECK(bk_t60_ai_held(&a)==(i>phase));
+            if (bk_t60_ai_held(&a)) bk_t60_sense(&a);
+            else { sense(&a); pursuit(&a,before); }
+            bk_t60_ai_note(&a,before);
+            CHECK(paths==int(i>=phase) && views==(i>phase ? 1 : i));
+            CHECK(a.dr.mAction==(i>=phase ? 0 : BK_ACTION_FIGHT_RUN));
+            CHECK(a.dr.mPlayerInView==(i<phase) && a.mTimers[1]==11);
+        });
+        tick([&](int i) {
+            linkActor.current.pos.x=float(8*(2+i-phase));
+            CHECK(!bk_t60_ai_held(&a));
+            count(&a); sense(&a); jyunkai_notice(&a,0);
+            CHECK(a.dr.mAction==(i==2 ? BK_ACTION_FIGHT_RUN : 0));
+            CHECK(a.dr.mPlayerInView==(i==2) && paths==1);
+        });
+    }
+    blocked=false;
+}
+
+static void pursuitFreshness() {
+    // Only a fresh midpoint can see the post. A replacement actor has
+    // its own eye and must inherit neither the saved nor the published one.
+    enum Source { Fresh, NoExecute, EarlyExit, Reused, OtherFrame, SkippedStep, Legacy };
+    wallZ=200; wallLeft=3; wallRight=5;
+    blocked=true;
+    linkActor.current.pos={0,0,400};
+    bk_class a;
+    for (auto source : {Fresh,NoExecute,EarlyExit,Reused,OtherFrame,SkippedStep,Legacy}) {
+        a.dr.mAction=BK_ACTION_FIGHT_RUN;
+        a.dr.mMode=3;
+        a.dr.mPlayerInView=1;
+        a.mPlayerDistance=400;
+        a.eyePos={-8,125,0};
+        paths=views=0;
+        hybrid=source!=Legacy;
+        tick([&](int i) {
+            if (i==1) {
+                if (source==NoExecute) return;
+                bk_t60_calc_keep(&a);
+                BkT60CalcPublish publish{&a};
+                sense(&a);
+                a.eyePos={8,130,0};
+                publish.calculated=source!=EarlyExit;
+                return;
+            }
+            CHECK(a.eyePos.x==-8);
+            if (source==Reused) { ++a.mBsPcId; a.eyePos.x=-12; }
+            if (source==OtherFrame) ++frame;
+            if (source==SkippedStep) t60_step_counter_advance();
+            bk_t60_calc_restore(&a);
+            sense(&a);
+            pursuit(&a,bk_t60_ai_state(&a));
+            const float fallback=source==Reused ? -12.f : -8.f;
+            CHECK(a.eyePos.x==fallback && a.eyePos.y==125);
+            CHECK(views==1 && ray.from.x==(source==Fresh ? 8 : fallback));
+            CHECK(ray.from.y==(source==Fresh ? 130 : 125));
+            CHECK(paths==int(source==Fresh) && a.dr.mPlayerInView==(source!=Fresh));
+        });
+    }
+    blocked=false;
+    hybrid=1;
+}
+
+static void guardPursuit() {
+    // Each guard returns to its post strictly beyond 1.5 times its
+    // sight parameter in tens. No grace on either step, even in clear view.
+    for (int type : {4,6,10}) for (int phase : {1,2}) {
+        bk_class a;
+        a.mType=type;
+        a.mSightRangePrm=50;
+        a.mTimers[1]=12;
+        a.dr.mPlayerInView=1;
+        tick([&](int i) {
+            const auto before=bk_t60_ai_state(&a);
+            a.current.pos.x=float(750+10*(i-phase+1));
+            count(&a);
+            guardHome(&a);
+            bk_t60_ai_note(&a,before);
+            const int stand=type==6 ? BK_ACTION_STAND2 : BK_ACTION_STAND;
+            CHECK(a.dr.mAction==(i>=phase ? stand : BK_ACTION_FIGHT_RUN));
+            CHECK(a.dr.mMode==(i>=phase ? 51 : 3));
+            CHECK(a.mTimers[1]==(i>=phase ? 0 : 11) && a.mTimers[2]==(i>=phase ? 60 : 0));
+        });
+        for (int n=1;n<=60;++n) tick([&](int) {
+            count(&a);
+            CHECK(a.mTimers[2]==60-n);
+        });
+    }
+}
+
+// A sword hit requests a scene freeze starting with the next frame.
+// Physical steps continue while actors skip execution. On thaw, the
+// scene can run a single full step before resuming paired updates.
+static void frozenProtection() {
+    using namespace fork60::enemy;
+    const unsigned start=fork60::hit_clock::stamp();
+    hybrid=2; currentStop=1; finishPhysicalStep(); // display-only pass
+    CHECK(fork60::hit_clock::stamp()==start);
+    hybrid=0; finishPhysicalStep(); // legacy doesn't publish Hybrid freezes
+    CHECK(fork60::hit_clock::stamp()==start+1);
+    hybrid=1; currentStop=0;
+    for (int phase : {1,2}) for (int freeze : {1,4}) for (int resume : {1,2}) {
+        s16 immune=0,guard=0,stun=0;
+        int elapsed=-1;
+        auto actor=[&](int i) {
+            if (elapsed>=0) elapsed+=wwhd_t60_steps==1 ? 2 : 1;
+            for (auto* timer : {&immune,&guard,&stun}) countHit(15,*timer,i==1);
+            auto window=HitWindow(15,immune,guard,stun);
+            if (elapsed<0 && i==phase) {
+                immune=4; guard=25; stun=10;
+                elapsed=0;
+            }
+            window.finish();
+            if (elapsed>=0) {
+                // Independent elapsed gameplay time in 1/60 s units.
+                CHECK(immune==std::max(0,4-elapsed/2));
+                CHECK(guard==std::max(0,25-elapsed/2));
+                CHECK(stun==std::max(0,10-elapsed/2));
+            }
+        };
+        tick(actor);
+        const unsigned stamp=fork60::hit_clock::stamp();
+        sceneFirst=freeze==1;
+        for (int f=0; f<freeze; ++f) tick([&](int i) {
+            projectedStop=1;
+            currentStop=sceneFirst || i==2 || f>0;
+            CHECK(immune==4 && guard==25 && stun==10);
+        }, f==0 ? 2 : 1);
+        CHECK(fork60::hit_clock::stamp()==stamp);
+        currentStop=projectedStop=0;
+        sceneFirst=true;
+        tick(actor,resume);
+        for (int f=0; f<26; ++f) tick(actor);
+        CHECK(lateHits.empty());
+    }
+}
+
+static void protection() {
+    using namespace fork60::enemy;
+    for (int phase : {1,2}) {
+        s16 immune=0,guard=0,stun=0;
+        int elapsed=-1;
+        for (int f=0;f<27;++f) tick([&](int i) {
+            countHit(15,immune,i==1);
+            countHit(15,guard,i==1);
+            countHit(15,stun,i==1);
+            auto window=HitWindow(15,immune,guard,stun);
+            if (!f && i==phase) {
+                immune=4; guard=25; stun=10;
+                elapsed=0;
+            }
+            window.finish();
+            if (elapsed>=0) {
+                // Independent elapsed-time deadlines. No shortened last half.
+                CHECK((immune>0)==(elapsed<8));
+                CHECK((guard>0)==(elapsed<50));
+                CHECK((stun>0)==(elapsed<20));
+                ++elapsed;
+            }
+        });
+    }
+    for (int cancel : {0,1,2,3}) {
+        s16 timer=0,guard=0,stun=0;
+        tick([&](int i) {
+            if (i!=2) return;
+            auto window=HitWindow(15,timer,guard,stun);
+            timer=4;window.finish();
+        });
+        if (cancel==0) timer=6; // scripted replacement
+        if (cancel==1) t60_step_counter_advance(); // skipped dispatch
+        if (cancel==2) hybrid=0;
+        tick([&](int i) {
+            countHit(cancel==3?16:15,timer,i==1);
+            CHECK(timer==(cancel==0?5:3));
+        });
+        hybrid=1;
+    }
+    CHECK(lateHits.empty());
+}
+
+int main() {
+    protection();
+    frozenProtection();
+    combat<tn_class>(250,30,75);
+    combat<bk_class>(240,35,50);
+    combat<mo2_class>(375,15,80);
+    alert<tn_class>(1000);
+    alert<mo2_class>(1250);
+    stand<tn_class>();
+    stand<bk_class>();
+    // A non-player move target can sit in the attack band. Link never
+    // enters it, and the sound/move-target timer runs out on this pair.
+    {
+        mo2_class m;
+        tn_class t;
+        rolls=0;
+        m.mSoundTargetTimer=t.mMoveTargetTimer=1;
+        m.mSoundTargetPos.z=375; t.mMoveTargetPos.z=250;
+        linkActor.current.pos={0,0,450};
+        tick([&](int i) {
+            if (i==2) { m.mSoundTargetPos.z=450; t.mMoveTargetPos.z=450; }
+            count(&m); count(&t); sense(&m); sense(&t);
+            fight(&m); fight(&t);
+        });
+        CHECK(!rolls);
+    }
+    for (int cancel : {0,1,2}) {
+        tn_class a;
+        rolls=0; draw=0;
+        tick([&](int i) {
+            linkActor.current.pos={0,0,i==1 || cancel ? 311.f : 313.f};
+            count(&a);
+            if (i==1) {
+                sense(&a); fight(&a);
+                CHECK(!rolls);
+            } else {
+                if (cancel==1) a.mDamageReaction.mAction=99;
+                if (cancel==2) ++a.mBsPcId;
+                tn_t60_sense_end(&a,&linkActor);
+                for (int call=0;call<2;++call) tn_t60_tail_held(&a,&linkActor,1,10);
+                CHECK(rolls==int(!cancel) && timer(a)==(cancel ? 0 : 30));
+            }
+        });
+    }
+    for (int phase : {1,2}) for (int miss=0;miss<4;++miss) {
+        bk_class a;
+        a.dr.mAction=0;
+        a.mTimers[1]=7;
+        a.mHeadAngleY=miss==3 ? 30000 : 0;
+        blocked=miss==1; views=0;
+        tick([&](int i) {
+            linkActor.current.pos={float(8*(i-phase)),miss==2 ? 251.f : 250.f,999.984375f};
+            sense(&a);
+            CHECK((a.mPlayerDistance<1000)==(i==phase));
+            jyunkai_notice(&a,0);
+            CHECK(views==int(i>=phase));
+            CHECK(a.dr.mPlayerInView==int(!miss && i==2 && phase==2));
+            CHECK(a.dr.mAction==(!miss && i==2 ? BK_ACTION_FIGHT_RUN : 0));
+            CHECK(a.mTimers[1]==(!miss && i==2 ? 0 : 7));
+        });
+    }
+    pursuitSight();
+    pursuitFreshness();
+    guardPursuit();
+    std::puts("PASS enemy sensing, pursuit, patrol sight, phase crossings, cooldown, hit stop, cancellation and legacy gates");
+}

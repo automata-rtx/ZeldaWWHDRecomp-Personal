@@ -5,6 +5,24 @@ decomp build. Start with a 120 fps cap. Uncheck to restore the previous
 rate, or choose another rate directly. The mode starts off. It uses the
 same save and settings file as True 120.
 
+**F1 → Controls → Camera → Direct right-stick camera** defaults on in
+Hybrid. It bypasses the two horizontal turn filters. Hybrid remembers its
+own switch (`fork.hybridDirectCamera`), while other modes keep the mod
+profile's choice. Camera speed is shared. Aiming and gyro keep their own
+controls.
+
+## What counts as correct
+
+**Ground truth is the original game with every interacting system scaled perfectly to 1000 Hz with zero error.** Hybrid runs at 60 Hz. Given the same inputs and initial conditions, preserve the original uninterrupted trajectory, velocity progression and timing at common elapsed times. Require real intermediate gameplay updates on that path. Bound rounding using actual numerical precision.
+
+- **Different.** A sample closer to the peak records a slightly higher maximum on the same jump. This alone demonstrates no gameplay improvement.
+- **Better.** Link reaches the deck between old polls. Geometry confirms the same approach and an earlier valid landing. The rider and script respond correctly. Apply this standard to enemies too.
+- **Regression.** A higher arc, longer travel, faster cooldown or premature contact caused by changing the update rate fails. Trace every changed outcome to a specific intervening interaction. Unexplained differences block acceptance.
+
+If Link lands and leaves a zone between two 30 Hz checks, preserve the earlier contact and test the consumer. An entry trigger must receive that event once. A pressure switch may require sustained occupancy. Check both halves of the interval, exit, re-entry and cancellation. Fix missed handoffs at their source.
+
+For the detailed [validation policy](../../decomp/docs/hybrid-ground-truth.md) and [open game-side decisions](../../decomp/docs/hybrid-review.md), use the checked-out decomp submodule. Keep stock and legacy True logic compatibility checks separate.
+
 ## What changes
 
 - Link and eligible actors get two gameplay updates per original frame in
@@ -14,8 +32,10 @@ same save and settings file as True 120.
   the world. Free look and aiming sample pending input for a visual correction
   between steps. Aim checks and collisions use the simulated view.
 - Menus, scripted sequences, loading and specific contacts can still use
-  30 Hz logic. Conducting, timed switches, combat choices and rewards keep
-  their original decision points. Extra pictures must never advance them.
+  30 Hz logic. A switch or enemy can detect a brief opportunity between
+  those boundaries. Conducting beats, attack rolls and rewards still have
+  one owner. An extra check cannot spend another roll or grant an item twice.
+  Extra pictures must never advance gameplay.
 - Under load the scheduler reduces display work first. It still needs to
   run two game passes per original frame. Sustained overload can slow play.
   The guest clock is nominally 59.94 Hz. Controller sampling and gameplay
@@ -31,48 +51,118 @@ same save and settings file as True 120.
 |---|---|
 | Selection | `overlay/overlay.cpp`, `gfx/vulkan/overlay_sdl.cpp`, `fork/hybrid.h`. Store `fork.hybrid60` and `fork.hybridFps` separately. `WWHD_FORK_HYBRID_FPS=120` forces a session without saving the override. |
 | Scheduling | `interp.cpp`, `fork/hybrid_clock.h`, `t60/t60.cpp`. Read input at the physical deadline. Each step owns the first picture after it. Pace the handoff to the painter separately. Keep an unfinished pair on its original rules across a mode switch. |
-| Input and camera | `fork/hybrid_buttons.h`, `fork/hybrid_camera.h`, `mods/camera.cpp`, `t60_camera_input.cpp`, `t60_draw.cpp`. Consume stick and mouse movement once per step. Sample extra views by time, including longer intervals on held surfaces. A missing live sample is distinct from a release. |
+| Input and camera | `fork/hybrid_camera.h`, `mods/camera.cpp`, `t60_draw.cpp`. Consume input once per step. Sample unshaken turns at display time, one physical step ahead of the aligned world when both samples are available. Keep the aligned view on invalid history and whole-frame timing for held cameras. Restore shake once. Fade the lead after the aligned curve reaches the release point. |
 | Presentation | `fork/hybrid_present.h` protects simulation during Vulkan backpressure. `cheapib.cpp` bypasses replay. `interp_fx.cpp` samples particle and emitter history at the displayed time, including exact half and final frames. |
-| World | `d_s_play_8.cpp` and `f_ap_game.cpp` separate simulation from display. `d_stage_4.cpp` advances room darkness in half increments. `d_cc_mass_s.cpp` skips discarded midpoint registrations before they can spend random numbers. |
-| Link | `d_a_player_contact_hybrid.h`, `d_a_player_hybrid.h` and the crawl, wall and landing helpers. Split ordinary air steering, open crawling and free knockback. Preserve the landing segment and any wall catch. |
-| Body contact | `fork_contact_server.h` and `d_cc_s.cpp`. Resolve isolated Link contacts with Moblins, Bokoblins and ChuChus and isolated Moblin pairs. Subtract outstanding push and validate both identities. Credit only travel that survives terrain correction. |
-| Moving surfaces | `fork_lift*.h`, `fork_surface.h`, `fork_passenger*.h`, `d_bg_s.cpp`. Hbrf1, Hlift, eligible Hmlif routes, descending leaf lifts and the running Windfall wheel. The wheel updates six meshes, ten side cylinders and five hanging spheres. Carry uses rider-specific matrices and yaw. A zero carry event preserves Link's physical midpoint without adding the displacement twice. |
-| NPCs | `fork_npc.h` splits eligible ground movement and terrain checks in bmcon1, kk1_b, mk, mn, p2, people, pf1, photo, roten, uk and yw1. P2 uses the two goal approaches. Actor-owned static floors qualify. Dialogue, animation distance and event decisions read the original interval. |
-| Projectiles | `d_a_projectile_hybrid.h` and the bait, Octorok and falling rock actors. Check terrain at both steps. Do not integrate bait's ground clearance as upward velocity or deliver a second impact. |
+| World | `d_s_play_8.cpp` and `f_ap_game.cpp` separate simulation from display. Room darkness advances in half increments. Each physical step prepares the vegetation list when grass, flowers, trees or bushes are present. Tree and bush attacks use both steps. Only the closing check displaces bodies. Flowers check cuts, bending and body contact on both steps. |
+| Link | `d_a_player_contact_hybrid.h`, `d_a_player_hybrid.h` and the terrain helpers. Split ordinary air steering, open and straight automatic crawling and free knockback. Use checked positions for landings, ledge departures, step-downs, wall clips, ladder and wall grabs, water entry and surfacing. A predicted position cannot activate a trigger. |
+| Climbing | `d_a_player_climb_hybrid.h`, `wwhd_fork_climb` and `fork/wall_climb.h`. Check nearly vertical fixed walls and eligible rigid moving walls after each stroke step. Carry Link once from the last grip, even if the wall moves after him. After the headroom check, transfer the grip to the landing surface for the pull-up. The optional stamina mod charges by elapsed time. |
+| Body contact | `fork_contact_server.h` and `d_cc_s.cpp`. Track ordered, weighted pushes between eligible Link, Moblin, Bokoblin and ChuChu bodies. Track both participants across two steps, including wall clipping and changes of state. An unrelated shove or a missed swing need no longer block the whole group. Storage grows with the contacts. Native registration limits still apply. |
+| Moving surfaces | `fork_lift*.h`, `fork_surface.h`, `fork_passenger*.h`, `d_bg_s.cpp`. Hbrf1, Hlift, eligible Hmlif routes, descending leaf lifts, the running Windfall wheel, balance lifts and eligible pirate ship and raft decks. The wheel updates six meshes, ten side cylinders and five hanging spheres. Carry uses rider-specific matrices and yaw. A zero carry event preserves Link's physical midpoint without adding the displacement twice. |
+| Attachments and balance | `fork_passenger_motion.h` tracks rigid contact by rider. Hookshot and embedded arrows follow supported meshes. The attached pirate door updates between script decisions. `d_a_obj_balancelift.cpp` samples signed rider loads per half, deduplicates callbacks and weights the pivot response by time aboard. |
+| NPCs | `fork_npc.h` splits eligible ground movement and terrain checks in bm1, bmcon1, btsw2, gp1, kf1, kk1_b, ko1, mk, mn, ob1, p2, people, pf1, photo, roten, tc, uk and yw1. This includes both P2 approaches and ordinary Tc jail walking. Steering previews keep route decisions private. A late stop preserves checked travel. |
+| Flight | `d_a_projectile_hybrid.h` and actor helpers split flight and terrain checks for bait, Octorok shots, rocks, arrows, boomerangs, thrown Boko equipment and free drops. A wall stops an arrow immediately. Keep its clipped path for slower receivers before committing wall effects. Reject contacts beyond the tip on both sides. |
+| Pickups | `fork_pickup_server.h` and `d_a_item_hybrid.h`. For eligible field items, keep accepted claims even if another attack overwrites the hit. In the same check, direct collection wins, then Link's sword, then a new boomerang claim. A returning item keeps its owner until delivery or cancellation. |
+| Sound | `d_s_play_8.cpp` and `t60_audio.cpp`. Allow sound starts inside a physical midpoint collision callback. Suppress repeated draw sounds outside the callback. Keep the mixer and fades on their existing clocks. |
+| Pursuit | `d_a_bk_exec.cpp` and `d_a_bk_fight.cpp`. Use the same Bokoblin's preceding midpoint eye for the closing pursuit checks. A single real obstruction can still end pursuit immediately. |
+| Knockback | `c_damagereaction.cpp` starts a Bokoblin or Moblin launch at the hit. Discard pre-hit displacement and floor corrections for a closing-step throw. Keep real collision checks and the original move-before-gravity arc. |
+| Combat | `fork_blade_server.h` and `fork_enemy_server.h`. Check Link's sword and spin, Moblin swings including jail guards, Bokoblin first and special strikes, Darknut swings, palm, kick, jump and spin, and ChuChu jumps and active electric contact. Respect each attack window. A rejected contact leaves the strike available. An accepted shield contact counts. |
+| Puzzles | `fork_puzzle.h` and the swtact, tag_event, swattack and swhit0 actors check song eligibility, entry and hit switches on both halves. Preserve a brief valid entry through queue rejection and retire it on acceptance or cancellation. A held song gives one activation. Crystal cooldown and expiry follow the start phase. |
+
+### Known behavior: forward thrusts
+
+A targeted forward stab can outlast a Bokoblin's or Moblin's damage
+protection. If it connects early and the enemy is still in reach when
+protection expires, the same thrust can hit again. The original HD
+timing allows this too. Hybrid samples more points near the end of the
+thrust. The frequency in play is unknown.
+
+Keep the original attack window and protection duration. A valid new
+contact after expiry can deal damage. Processing the same contact twice
+or losing protection during hit stop is a bug. `fork_hit_clock.h` excludes
+frozen updates from timer tracking. `d_a_bk_hybrid.h` keeps the timer's
+starting phase across the first full update after a freeze.
+
+Ordinary Bokoblin and Moblin hits still grant four original ticks of
+protection. Extending this would also block unrelated contacts such as
+arrows and thrown weapons. Darknuts share the timing helper but use their
+own durations. Other enemies handle protection separately.
 
 ## Remaining original-rate work
 
-- Attack registration, damage and puzzle callbacks retain their original
-  windows. Extra registrations can consume a target twice or change which
-  hit wins. The vegetation attack sweep prepares one list per original frame.
-- Body separation uses the original path for crowded or ambiguous pushes.
-  The game combines several sources into one displacement. Debiting the
-  whole sum against a single opponent would lose other contacts.
+These are implementation risks to resolve. None requires matching the old sampling grid as a validation rule.
+
+- Slow targets need a full sweep. Cutscenes and guard capture scripts
+  share a queue. Keep script ordering and countdowns on their own clock
+  so an extra strike cannot restart a capture. Test refusal and retry.
+- Scripted rewards and hook-carried items have their own delivery rules.
+  Check cancellation and a new boomerang crossing the same item.
+- Tree and bush body pushes still move the actor directly. A second call
+  would push twice. Keep non-cut reactions and slot release together.
+  Check a body beside a cut, full animation pools and repeated wind.
+- Only carriers accepted by `Motion::rigid` can supply attachment history.
+  Deforming walls, steep faces and unverified carriers retain the original
+  timing. A single transform could slide Link off the grip. Check both
+  carrier orders, a blocked lip, a different landing mesh and a new grab
+  after release. A lost live mesh must never carry its former passenger.
+- Balance wind and hit impulses still enter at the original boundary.
+  Test a bomb and opposing riders in both orders for duplicate torque.
+- Keep native separation for actual combat hits, held or scripted bodies,
+  vertical corrections and pairs whose contribution cannot be identified.
+  Guessing from total movement can charge the same push twice. Check a
+  packed doorway, a hit versus a miss, opposite shoves, a weight change
+  and a third actor leaving against a wall. Check each dependent pair.
 - Crawl constraints and scripted knockback can reposition Link or disable
   wall checks. A second correction can push him through a wall. Event-driven
   NPC placement, rope attachments and externally pushed drops need their
   owner's transforms or displacement before their motion can be divided.
-- Only the actual carrier can inherit Link's slowdown. Untracked attachments
-  can still hold their own surface. Pirate ships and rafts need deck-specific
-  boarding, yaw and attachment tests. Balance platforms use rider feedback.
+- `fork_deck*.h` updates eligible hulls, collision and the attached pirate
+  door between script decisions. The stationary ship can release Link's
+  hold. Demo placement and untracked riders can still require whole steps.
+  Check boarding in both actor orders, turning across the angle wrap,
+  entering the door, and a crane attachment during a path change.
   Bridges and boss sand require vertex or heightfield history. The rigid
   history alone cannot solve those cases. See the [surface study](hfr-moving-surfaces.md).
-- NPCs outside the listed paths need a movement source and a contact
-  audit. For example, Ba1 can suppress its mover, Ko1 and Ob1 have a
-  second movement routine, Kf1 latches floor flags before correction,
-  and Tc saves the full correction for later use. Splitting just the
-  shared call would change those inputs. Static actors can call the same
-  mover without ever assigning a walking speed. Other unreviewed actors
-  are unfinished work, not intentional 30 Hz exceptions.
+- Walking NPCs still need a known command and stable ground. Check changing
+  floors, a suppressed Ba1 move, Tc stool placement and a dialogue stop
+  after a wall clip. Preserve any scripted placement.
+
+### Precision follow-ups
+
+The [actor test notes](../../tests/hybrid_actor_validation.md) track offline evidence and open integration checks. The lift acceleration, Octorok speed cap, Wind Crest and Darknut midpoint fixtures now pass. Playtest these on both phases with a near miss and a no-contact route.
+
+- `d_a_player_main_03.cpp` (`procSideStep_init`, `procBackJump_init`), `d_a_player_hybrid.h` (`Flight::advance`) and `d_a_player_landline_t60.h` (`lkT60Land::begin`). The archived level route preserves all five vertical paths. The old apparent height deficit came from treating stored launch speed as the initial slope, ignoring that gravity applies before movement. Test slopes, ground snap and trigger delivery separately. A logged floor return only brackets contact.
+- `d_a_player_hybrid.h` (`battleThreshold`). Isolated sustained crossings took up to about 32 ms after the ideal sample. Test a condition that disappears within the pair. The sustained-input fixture cannot prove delivery for a short crossing.
+- `f_ap_game.cpp` (`fapGm_Execute`) and `d_s_play_8.cpp` (`dScnPly_Draw`). Audit consumers of the shared frame counter and the vegetation list. A new midpoint producer needs a matching reader before the scene clears it.
+
+### Runtime follow-ups
+
+- `runtime/src/t60/t60_evlog.cpp` (`evlog_step`). Check a short event at each simulation phase. A frame-end-only timeline can miss both start and finish.
+- `runtime/src/t60/t60_audio.h` (`ctl_runs`, `se_step_logic`). Check actual playback and rapid pickup sequences. The offline test stops at the audio engine's start request.
+- `interp.cpp` (`hook_024FFC40`) and `framegen.cpp` (`camera_drawn`). TAA can read the restored simulation pose after camera draw. Compare reprojection with the drawn pose during a steady pan. This path is inactive with TAA off in Hybrid.
+- `runtime/src/t60/t60_test_rng.cpp` (`t60_test_rng`). Treat keyed randomness as a diagnostic. Check actual eligibility, rate and side effects before calling different random histories a bug.
+- `runtime/src/t60/t60_draw.cpp` and `runtime/src/fork/link_root.h`. Check that visual correction preserves a new contact when the passenger changes direction or releases a carrier halfway through a frame.
 
 ## Reproduce the checks
 
 `pwsh -File tools/fork/hybrid-check.ps1` runs without the game. This covers
 scheduler and input tests, actor-source timing checks, and isolated gameplay
-functions with simulated engine services. The conducting tests deliberately
-break three timing guards and require each regression to be detected.
-`python -B tools/fork/hybrid_audit.py --list` lists remaining review leads.
-A matching source pattern alone gives no gameplay guarantee.
+functions with simulated engine services. Failed motion checks and incomplete
+interaction probes both block acceptance. The runner lists them separately
+after the remaining checks. A passing runtime test count covers only that subset.
+`python -B tools/fork/hybrid_audit.py --list --decisions` lists actor sites and
+searchable historical comment excerpts. The scheduler checks protect
+simulation from display-only work. Changed original-rate guard patterns
+request review. Source patterns alone cannot certify gameplay.
+
+`hybrid_verify.py --baseline` runs the decomp [Hybrid comparator](../../decomp/tools/true60/HYBRID.md).
+Without a spec, this requires preserved Link and camera state at shared times (`--uninterrupted`). A scenario verdict needs
+`--hybrid-spec FILE` with predicted Link and camera midpoints and independently measured `hybrid-evidence.json` in
+the Hybrid capture directory. The capture script does not provide those
+scenario-specific measurements automatically. The old exact-dump
+and state-word options belong to legacy comparisons. `--peer` checks two
+Hybrid captures for complete simulation and camera coverage at different
+caps. A change in simulation beyond logging precision blocks this check.
+Cadence and trace integrity alone cannot establish that an attack or trigger worked.
 
 The commands below **run the game** in hidden windows. Use only with
 permission. Run one at a time. Each test starts from an isolated copy
@@ -90,12 +180,27 @@ $swap = ./tools/fork/hybrid-scenario.ps1 -Mode switch -Origin 700
 python -B tools/fork/hybrid_verify.py $swap.directory --scenario 10 --switch
 ```
 
-Use `-Hops` on both sides for a second route with ZL and timed A presses.
+For a second route add `-Hops` to both capture commands and replace
+`--turn` with `--hops` for verification. Use open level ground. The
+test checks all five launches, every half-step of vertical position and
+speed, the airborne action and the first return to the floor. It sums the
+velocity-first motion implied by `procSideStep_init` and `procBackJump_init`.
+This measures vertical motion. Script delivery needs separate evidence.
 Use `-Mode true60` and `-Mode true120` for legacy controls. The switch
 script uses the request path behind the checkbox. It checks gameplay
 steps and the camera timeline, leaving the actual UI for hands-on testing.
 
-## Verification on 2026-12-16
+## Known limits of legacy checks on Windows
+
+The separate upstream `compare60_test.py` wrapper tests require zsh. Two lock-on
+fixtures split a Windows drive letter as a process suffix in `--target-gate`.
+The event sound fixture needs the generated `wwhd_src/include/fn_names.h`
+for caller identification. These pre-existing failures are reproducible at
+decomp checkpoint `2093c01`. They do not determine Hybrid acceptance.
+
+## Build observations before the policy change (2026-12-16)
+
+These are historical measurements. Require the uninterrupted path at shared times. Investigate changed outcomes against the contact evidence described above.
 
 The revised build passed the offline suite, including all 181 integer caps,
 variable budgets, actor harnesses, 61 runtime tests, 13 trace tests and 19
@@ -114,18 +219,18 @@ The worker was on and unchanged-draw replay was off.
 |---|---|
 | Walk, turn and release | At caps of 60, 90, 100, 120, 144, 175 and 240, all 600 logged Link and camera samples matched across caps. These are internal updates and draw passes. Hidden runs cannot measure monitor delivery. |
 | Original 30 Hz control | On the walking and hop routes, Link's procedure, position, velocity, angles and animation, plus the camera eye, centre and FOV, matched at every original frame boundary to log precision. |
-| Four side hops and a backflip | All five landed on the same ticks as the control. The extra midpoint sampled the side-hop peak about 0.3 game units higher. Only level ground was tested. |
+| Four side hops and a backflip | All five landed on the same ticks as the control. The extra midpoint sampled the same side-hop arc about 0.3 game units closer to its peak. Only level ground was tested. |
 | True 120 → Hybrid 120 → Hybrid 144 → True 120 → Hybrid 120 | Found a one-tick jump followed by three repeats returning to True 120. Preserving the recorded endpoint fixed it. The new check fails the original trace and passes the rebuilt one. |
 | Offline | 61 selected runtime tests, the fork harnesses, 12 verifier tests and 16 source checks passed. Platform tests use isolated code and simulated contacts. |
 
-**Strict comparison still fails on sound.** Steam vent starts (`0x612E`)
+**The legacy comparator flagged sound.** Steam vent starts (`0x612E`)
 differ from 30 Hz in both Hybrid and existing True 120. Random state
 already differed at the start of the route. Vent timers use random delays
 and advance once per original frame. The hop comparison also flags the
 unused second register of the single-argument targeting wrapper
 (`025E1988`). Actual lock and release IDs `081C` and `081D` matched on
-the same original ticks. Keep the full comparison enabled. Sound and
-random-event parity remain unproven.
+the same original ticks. Investigate sound eligibility, frequency and duplicate starts.
+These traces alone establish no gameplay failure.
 
 ## Hands-on checks
 
@@ -134,3 +239,14 @@ at 120. Check circle running, side hops uphill, ledges, turning and releasing
 the camera, gyro aim and the baton. Board and leave a moving platform, wait
 through a direction change, then switch modes while riding. Check the
 relative positions of Link, the camera, nearby objects and the platform.
+
+For the expanded contact checks, start with these cases.
+
+- Pan at constant speed, then let go. Check for paired frames during shake and a reverse step on release. In `WWHD_FORK_MOTION_LOG`, match the drawn view (`C`) to the Hybrid sample (`R`) by pass. View 1 is orbit, 2 is aim and 0 has no matching observation. Zero applied weight means the angular preview did not contribute.
+- Walk past a post with a pursuing Bokoblin. Check pursuit with a clear line of sight, then deliberately break it. Collect isolated rupees and a row of them. Listen for missing or repeated sounds and check the total.
+- Repeat a launching attack on a standing guard on flat ground and beside a wall. Check travel, impact, bounce and recovery. Compare the same hit type since some attacks only stagger or knock the enemy down in place.
+- Try single targeted forward thrusts from close range and at the tip. For a suspected repeat, check the enemy's health, protection expiry and renewed sword overlap. Two flashes alone do not establish two damage events.
+- Block and take a Moblin thrust. Try a jail guard with a barrel, a Bokoblin's first swing, a Darknut kick and an electric ChuChu. Check for missed attacks, double damage or a repeated capture.
+- Shoot a target just in front of a wall and one behind it. Walk over a rupee as the boomerang reaches it. Check for a single impact or reward.
+- Climb straight up and sideways, including a moving wall if available. Cancel and retry near the lip. Watch for sliding or a second pull-up. Crowd two enemies into a corner, swing past one and back away. Check for a second shove or a stuck actor.
+- Cut trees and bushes while brushing past them. Bend flowers and cut several plants together. Check one displacement, fall and reward per eligible interaction.

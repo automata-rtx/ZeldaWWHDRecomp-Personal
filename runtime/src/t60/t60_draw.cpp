@@ -31,7 +31,8 @@
 #include "fork/link_root.h"    // FORK: Link's place on the camera's curve (docs/fork/hfr-play-issues.md)
 #include "fork/motion.h"       // FORK: consistent camera base and motion diagnostics
 #include "fork/link_hands.h"   // FORK: separately animated wrists
-#include "fork/wall_climb.h"   // FORK: original wall-climb timing
+#include "fork/wall_climb.h"
+extern "C" int wwhd_t60_latch_pending(uint32_t key, uint32_t stamp);
 
 // the decompiled rate gate's table (f_pc/f_pc_executor.cpp, game build only; the runtime-only decomp build has no game
 // units: nothing is converted there)
@@ -542,7 +543,11 @@ void note_execute(uint32_t proc) {
     if (wwhd_t60_tick30 && proc == ld32(kPlayInfo + kPlayerPtr) && fork::wall_climb::on()) {
         static fork::wall_climb::State climb;
         const uint32_t id = ld32(proc + kProcId);
-        if (climb.request(id, wwhd_t60_frame, ld32(proc + 0x65F0)))
+        const uint32_t action = ld32(proc + 0x65F0);
+        const bool checked = fork::hybrid::active() && fork::hybrid::step() && wwhd_t60_steps == 2 &&
+                             fork::wall_climb::supported(action) &&
+                             wwhd_t60_latch_pending(fork::wall_climb::key(id), wwhd_t60_step_counter);
+        if (climb.request(id, wwhd_t60_frame, action, checked))
             wwhd_t60_hold30_request(id);
     }
     if (FILE* log = fork::motion::log(); log && proc == ld32(kPlayInfo + kPlayerPtr)) {  // FORK
@@ -1093,7 +1098,8 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         // FORK: a display pass has the same execute stamp as the real step.
         namespace hc = fork::hybrid_camera;
         const auto& obs = hc::observed;
-        const bool safe = fork::hybrid::active() && own && !shake.on && !sa.k.on && !sb.k.on &&
+        const bool hybrid = fork::hybrid::active();
+        const bool safe = hybrid && own && f != 1.f &&
             !ld8(kPlayInfo + kEventRun) && !ld8(kPlayInfo + kMesgStatus) &&
             !ld8(kPlayInfo + kScopeMesgStatus);
         const bool preview = safe && obs.matches(fork::hybrid::epoch(), t60::steps_run(), cam + 0x248) &&
@@ -1104,12 +1110,28 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         const bool heldView = safe && !preview && h.visual.epoch == fork::hybrid::epoch() &&
             h.visual.view != hc::View::none && t60::step_time() == h.visual.time + .5 &&
             h.steps.back().first == h.visual.time && same_cam(h.steps.back().second.s, cur);
-        if (preview) {
-            if (fork::hybrid::step())
-                h.visual.record(obs.epoch, obs.sample.view, tn, hc::direction(cur.eye, cur.center), w);
-            manual = obs.sample.driven();
-        } else if (fork::hybrid::active() && !heldView) h.visual = {};
+        const bool missed = safe && !preview && !heldView && obs.epoch == fork::hybrid::epoch() &&
+            obs.body == cam + 0x248 && obs.tick < t60::steps_run() && obs.sample.view == hc::View::orbit;
+        const bool bridge = missed && fork::hybrid::step() && tn == t60::step_time() &&
+            h.visual.bridge(fork::hybrid::epoch(), tn, manual, mods::manual_camera_without_gesture());
+        const bool recorded = missed && !fork::hybrid::step() &&
+            h.visual.epoch == fork::hybrid::epoch() && h.visual.time == tn && h.visual.view == hc::View::orbit;
+        if ((preview || bridge) && fork::hybrid::step()) {
+            const auto pose = interp::camera::unshake(cur, shake);
+            h.visual.record(fork::hybrid::epoch(), preview ? obs.sample.view : hc::View::orbit,
+                            tn, hc::direction(pose.eye, pose.center), w);
+            if (!h.visual.ready)
+                h.visual.recoverFrom = h.rot_w > 0.f && h.visual.view == hc::View::orbit ? tn - .5 : -1.;
+        } else if (hybrid && !preview && !heldView && !recorded) h.visual = {};
+        if (preview) manual = obs.sample.driven();
         if (heldView) tn = h.visual.time;
+        float appliedWeight = 0;
+        if (hybrid && fork::cam_release::on()) {
+            if (!heldView) {
+                h.rot_stamp = tn;
+                h.rot_w = fork::cam_release::display(h.rel, manual, tn, w);
+            }
+        } else
 #endif
         if (tn != h.rot_stamp) {  // once per new step: the episode weight of this newest step
             h.rot_stamp = tn;
@@ -1126,19 +1148,35 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
                 blendedView = false;  // FORK: preserve the cut's own up vector
             }
             else {
-                bool applied = false;
 #if WWHD_DECOMP
-                if ((preview || (heldView && h.visual.span == 1)) && h.visual.ready && h.visual.time == tn) {
-                    const bool poll = preview && t60::active() && !fork::hybrid::step();
-                    const auto now = poll ? hc::live(obs) : std::nullopt;
-                    applied = h.visual.apply(out.eye, out.center, obs.sample, now, w,
-                                             30. / fork::hybrid::window.rate, h.rot_w);
-                    if (applied) blendedView = true;
-                }
+                if (hybrid) {
+                    // The newest direction repeats on display-only passes. Keep
+                    // the aligned view when we lack a safe pair of samples.
+                    if ((preview || bridge || recorded || (heldView && h.visual.span == 1)) &&
+                        h.visual.ready && h.visual.time == tn) {
+                        const bool poll = preview && t60::active() && !fork::hybrid::step();
+                        const auto now = poll ? hc::live(obs) : std::nullopt;
+                        const auto& drawnShake = f == 0.f ? sa.k : sb.k;
+                        auto base = interp::camera::unshake(out, drawnShake);
+                        const float weight = h.rot_w * h.visual.leadWeight(w);
+                        if (h.visual.apply(base.eye, base.center, preview ? obs.sample : hc::Sample{}, now,
+                                           w, 30. / fork::hybrid::window.rate, weight)) {
+                            appliedWeight = weight;
+                            out = interp::camera::add_shake(base, drawnShake);
+                            blendedView = true;
+                        }
+                    }
+                } else
 #endif
-                if (!applied) rot_from_newest(out, sn, h.rot_w);
+                rot_from_newest(out, sn, h.rot_w);
             }
         }
+#if WWHD_DECOMP
+        if (FILE* log = fork::motion::log(); log && hybrid)
+            fprintf(log, "%llu R %.5f %.5f %d %d %d %d %d %.5f\n", (unsigned long long)g_pass, w, tn,
+                    (int)fork::hybrid::step(), preview ? (int)obs.sample.view : 0, (int)(bridge || recorded),
+                    (int)heldView, (int)(shake.on || sa.k.on || sb.k.on), appliedWeight);
+#endif
     }
     if (fork::cam_floor::on()) {  // FORK: Link held at 30 Hz on his floor while the camera is turned (fork/cam_floor.h)
         const uint32_t pl = ld32(kPlayInfo + kLegPlayer);

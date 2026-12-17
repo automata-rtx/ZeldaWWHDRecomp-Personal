@@ -117,6 +117,7 @@ namespace gfxvk { bool buffer_cache_enabled(); unsigned submission_pool_slots();
 #include "../t60/t60.h"  // (Frame rate: true logic)
 #include "fork/motion.h" // FORK
 #include "fork/hybrid.h" // FORK
+#include "fork/hybrid_direct.h"
 #endif
 #include "../interp_pacing.h"
 #include "../runtime.h"
@@ -3772,6 +3773,17 @@ void controls_camera_page() {
     heading("Camera controls");
     for (const char* id : {"mouse-camera", "direct-camera"}) {
         const auto* entry = mods::manager::find(id);
+#if WWHD_DECOMP
+        // FORK: keep the other modes' mod profile intact.
+        if (fork_camera::selected() && std::string_view(id) == "direct-camera") {
+            bool enabled = fork_camera::direct.load();
+            if (ImGui::Checkbox(entry->name, &enabled))
+                hostui::post([enabled] { fork_camera::save(enabled); });
+            help("Hybrid uses direct horizontal turning by default. This switch is saved separately for Hybrid.");
+            if (enabled) builtin_options(id);
+            continue;
+        }
+#endif
         bool enabled = entry->enabled();
         if (ImGui::Checkbox(entry->name, &enabled)) {
             const std::string key = id;

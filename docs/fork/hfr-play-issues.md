@@ -34,6 +34,12 @@ of steering and collision.
 
 ## Right-stick timing
 
+In [Hybrid 60](hybrid-60.md), **F1 → Controls → Camera → Direct right-stick
+camera** bypasses two horizontal filters. The player confirmed quicker
+response with it enabled. `fork/hybrid_direct.h` defaults it on and saves
+the Hybrid preference separately. Compare reversals and stops against
+the filtered setting. Aiming and [gyro](controller-gyro.md) are separate.
+
 In true-logic play, `fork/camera_delta.h` samples a monotonic clock once
 per logic update. Both cameras and Link's aiming call use that interval.
 The first sample and gaps over 50 ms use one nominal step to avoid a jump.
@@ -63,7 +69,7 @@ the same position before changing collision tolerances or action timing.
 |---|---|---|
 | Jumps and side hops | Rising jumps bypass the walk-off correction and discard stale landing history. A final-step hop gets its full vertical launch once, matching sideways movement. | `d_a_player_stepdown_t60.h`, `d_a_player_landline_t60.h`, `d_a_player_main_03.cpp` |
 | Steering | Reversal checks use the full-frame heading. The original turn limits and intentional quick turns remain. | `d_a_player_main_03.cpp`, `d_a_player_heading_t60.h` |
-| Walls and vines | Check the roof and landing clearance before leaving the wall. The runtime requests original timing for wall climbs and the subsequent pull-up, including the coupled camera. This can add input delay during a climb. | `d_a_player_main_06.cpp`, runtime `fork/wall_climb.h` |
+| Walls and vines | True logic holds the climb and pull-up on the original clock. [Hybrid](hybrid-60.md) checks headroom after each eligible step and follows a supported moving wall or landing surface through the pull-up. Unverified carriers retain the hold. | `d_a_player_main_06.cpp`, `d_bg_s.cpp`, runtime `fork/wall_climb.h` |
 | Baton and bottles | Keep a judged note visible to the metronome through frame end. Respect the next update for song completion and the bottle animation before fairy release. | `d_a_player_main_04.cpp`, `_06.cpp`, `_07.cpp` |
 | Late presses | Carry a late edge to the next UI read, then remove the carried bits before actor input. Advance position history through single-step frames. | `sead/InputState_t60.h`, `sead/InputState.cpp`, `f_pc/f_pc_executor.cpp` |
 | Contact | Submit the flying hook tip's sweep after the wall check. Only frame-end rider contact starts a stair collapse. | `d_a_hookshot.cpp`, `d_a_obj_stair.cpp` |

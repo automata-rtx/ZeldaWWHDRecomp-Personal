@@ -1,5 +1,7 @@
 # How true logic shares time with the 30 Hz world
 
+This note describes legacy True logic. [Hybrid 60](hybrid-60.md) has separate scheduling and validation rules.
+
 At 120 fps the decomp build schedules four steps per original frame.
 `f_pc_executor.cpp` runs converted actors on each step. Other actors update
 once at frame end. Some converted actors still decide movement once per

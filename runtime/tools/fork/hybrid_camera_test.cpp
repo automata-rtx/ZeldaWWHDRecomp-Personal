@@ -128,7 +128,23 @@ int main() {
         assert(near(axis(4,0,0,100,.5f),0));
         assert(near(axis(0,0,0,100,.5f),0));
     }
+    State orbit;
+    orbit.record(7,View::orbit,2,{1,0},1.25);
+    assert(orbit.bridge(7,2.5,true,true));
+    assert(!orbit.bridge(8,2.5,true,true) && !orbit.bridge(7,3,true,true));
+    assert(!orbit.bridge(7,2.5,false,true) && !orbit.bridge(7,2.5,true,false));
+    orbit.record(7,View::aim,2.5,{2,0},1.75);
+    assert(!orbit.bridge(7,3,true,true));
     fork::cam_release::State tail;
+    assert(fork::cam_release::display(tail,true,1,.25)==1);
+    for (int i=-1; i<=8; ++i) {
+        const double world = 1 + .25*i;
+        const double tn = 1.5 + .5*((i+1)/2);
+        const float weight = fork::cam_release::display(tail,false,tn,world);
+        assert(near(weight,1.f-.125f*std::max(i,0)));
+        assert(weight==fork::cam_release::display(tail,false,tn,world));
+    }
+    assert(!tail.tail && tail.w==0);
     assert(fork::cam_release::step(tail,true,1,.25,2)==1);
     assert(fork::cam_release::step(tail,false,1.5,.75,2)==1);
     for (int i=0;i<4;i++) fork::cam_release::step(tail,false,2+.5*i,1.25+.5*i,2);

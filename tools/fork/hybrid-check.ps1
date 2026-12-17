@@ -27,25 +27,51 @@ try {
             if ($found.Count -ne 1) { throw "Cannot isolate $($pair.Value)" }
             $found[0].Value
         }
+        # Test registration against the consumer that actually runs. A new
+        # midpoint Prepare can then use its own list without a parity failure.
+        $scene = Get-Content decomp/wwhd_src/d/d_s_play_8.cpp -Raw
+        $prepare = [regex]::Matches($scene, '(?m)^\s*if\s*\((?<predicate>[^;{}]+?)\)\s*dScnPlyAPI_prepareMassCollision\(')
+        if ($prepare.Count -ne 1) { throw 'Cannot isolate mass collision consumer' }
+        "bool preparesMass() { return $($prepare[0].Groups['predicate'].Value); }"
     } | Set-Content "$out/world.inc" -Encoding UTF8
-    foreach ($name in 'hybrid_world','hybrid_link_contacts','hybrid_body_contact') {
-        $extra = @()
-        if ($name -eq 'hybrid_body_contact') { $extra = @('-DGABI_GAME_BUILD=1','-DGABI_T60=1') }
-        & $Compiler -std=c++20 -static -O2 -UNDEBUG -ffp-contract=off "-I$out" @extra -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include "tests/$name.cpp" -o "$out/$name.exe"
-        if ($LASTEXITCODE) { throw "Compilation failed for $name" }
-        & "$out/$name.exe"
-        if ($LASTEXITCODE) { throw "Failure in $name" }
-        Write-Output "PASS $name"
+    & $Compiler -std=c++20 -static -O2 -UNDEBUG -ffp-contract=off "-I$out" -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_world.cpp -o "$out/hybrid_world.exe"
+    if ($LASTEXITCODE) { throw 'Compilation failed for hybrid_world' }
+    & "$out/hybrid_world.exe"
+    if ($LASTEXITCODE) { throw 'Failure in hybrid_world' }
+    Write-Output 'PASS hybrid_world'
+    $failed = @()
+    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact','hybrid_blade','hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks','hybrid_projectile_actors','hybrid_projectile_flight','hybrid_puzzles','hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops','hybrid_vegetation','hybrid_plants','hybrid_npc_walk','hybrid_npc_steering') {
+        try {
+            $options = @{}
+            if ($name -eq 'hybrid_pickup_audio') { $options.Python = $Python }
+            & "./tests/$name.ps1" -Compiler $Compiler @options
+            if ($LASTEXITCODE) { throw "Exit $LASTEXITCODE" }
+        } catch {
+            $failed += $name
+            Write-Warning "FAIL $name - $_"
+        }
     }
-    foreach ($name in 'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks','hybrid_projectile_actors','hybrid_npc_walk') {
-        & "./tests/$name.ps1" -Compiler $Compiler
-        if ($LASTEXITCODE) { throw "Failure in $name" }
+    $incomplete = @()
+    try {
+        & ./tools/fork/hybrid_gameplay.ps1 -Compiler $Compiler -NegativeControls
+    } catch {
+        if ($_.Exception.Message -like 'INCOMPLETE *') {
+            $incomplete += $_.Exception.Message
+        } else {
+            $failed += 'hybrid_gameplay'
+            Write-Warning "FAIL hybrid_gameplay - $_"
+        }
     }
-    & ./tools/fork/hybrid_gameplay.ps1 -Compiler $Compiler -NegativeControls
     & $Python -B tools/fork/test_hybrid.py
     if ($LASTEXITCODE) { throw 'Trace verifier tests failed' }
+    & $Python -B decomp/tools/true60/hybrid_pair_test.py
+    if ($LASTEXITCODE) { throw 'Hybrid comparator tests failed' }
+    & $Python -B -m unittest discover -s tools/gametest -p 'test_*.py'
+    if ($LASTEXITCODE) { throw 'Legacy capture routing tests failed' }
+    & $Python -B -m unittest discover -s tools/bench -p 'test_check_move_speed.py'
+    if ($LASTEXITCODE) { throw 'Movement trace routing tests failed' }
     & $Python -B tools/fork/hybrid_audit.py
-    if ($LASTEXITCODE) { throw 'Timing guard audit failed' }
+    if ($LASTEXITCODE) { throw 'Scheduler or source inventory check failed' }
     $groups = @(
         'area_sample|target_size|input_mapping|motion|t60|interp_.*|sdl_deck_gyro|camera_.*|reproj_camera|vsync.*',
         'vulkan_display_pacing_policy|vulkan_smooth_defaults.*|controller_selection|controller_reapply|hid_gamepad',
@@ -57,6 +83,9 @@ try {
     $filter = '^(' + ($groups -join '|') + ')$'
     & $CTest --test-dir build/rel -R $filter --no-tests=error --output-on-failure
     if ($LASTEXITCODE) { throw 'Runtime tests failed' }
+    if ($failed.Count) { Write-Warning "Hybrid fixture failures - $($failed -join ', ')" }
+    if ($incomplete.Count) { Write-Warning ($incomplete -join ', ') }
+    if ($failed.Count -or $incomplete.Count) { throw 'Hybrid checks did not establish acceptance' }
 } finally {
     Pop-Location
 }

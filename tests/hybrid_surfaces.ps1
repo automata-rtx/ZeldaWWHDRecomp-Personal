@@ -26,6 +26,14 @@ try {
     Export-ActorFunction SSystem/SComponent/c_lib 'f32 cLib_addCalc(' chase
     Export-ActorFunction SSystem/SComponent/c_lib 'void cLib_addCalc2(' ease
     Export-ActorFunction d/actor/d_a_obj_balancelift 'void daBalancelift_c::calc_weight()' weight
+    $lift = Get-Content -Raw decomp/wwhd_src/d/actor/d_a_obj_balancelift.cpp
+    $start = $lift.IndexOf('s32 daObjBlift_ride_actor_check(')
+    $end = $lift.IndexOf('void daBalancelift_c::calc_quat()')
+    Set-Content "$out/feedback.inc" $lift.Substring($start,$end-$start)
+    # Supply the resource handle normally emitted by the guest-data glue.
+    Set-Content "$out/balance.cpp" ($lift.Replace('static void* sResourceManager;', 'static gptr<void> sResourceManager;'))
+    & $Compiler -std=c++20 -DGABI_GAME_BUILD=1 -DGABI_T60=1 -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include -isystem runtime/include -fsyntax-only "$out/balance.cpp"
+    if ($LASTEXITCODE) { throw 'Balance unit syntax failed' }
     Export-ActorFunction d/actor/d_a_bridge_exec 'static inline void control1(' bridge
     Export-ActorFunction d/actor/d_a_bwdg 'static void wave_cont(' sand
     & $Compiler -static -std=c++17 -ffp-contract=off -Wall -Werror "-I$out" -Idecomp/wwhd_src/include tests/hybrid_surfaces.cpp -o "$out/check.exe"

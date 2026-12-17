@@ -61,6 +61,18 @@ struct State {
     double time = -1, span = 0, previousSpan = 0, firstDraw = 0;
     Pair last, move, previousMove;
     bool ready = false;
+    double recoverFrom = -1;
+    // Restore the one-step lead over three steps when already turning
+    // on the aligned fallback. An ordinary start from rest needs no ramp.
+    float leadWeight(double world) const {
+        return recoverFrom < 0 ? 1.f : float(std::clamp((world - recoverFrom) / 1.5, 0., 1.));
+    }
+    // A missed input hook needn't invalidate the actual camera pose.
+    // Continue only a known manual orbit with fresh, consecutive poses.
+    // Never use a stale input sample, bridge an aim or extrapolate.
+    bool bridge(unsigned e, double t, bool stick, bool manualStyle) const {
+        return stick && manualStyle && epoch == e && view == View::orbit && t == time + .5;
+    }
     void record(unsigned e, View v, double t, Pair angle, double world) {
         if (epoch == e && view == v && time == t) return;
         previousSpan = ready ? span : 0;

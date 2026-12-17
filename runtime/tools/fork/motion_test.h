@@ -52,6 +52,15 @@ inline void test_wall_climb() {
     assert(!s.request(2, 10, 0x30));
     assert(s.request(2, 11, 0x3f));
     assert(!s.request(2, 14, 0x30));
+    // A checked step can release a pair, including after a held step.
+    // Missing evidence on the next boundary immediately restores the hold.
+    assert(s.request(3, 20, 0x3d, true));
+    assert(!s.request(3, 21, 0x3f, true));
+    assert(s.request(3, 22, 0x40, false));
+    assert(!s.request(3, 23, 0x40, true));
+    assert(!s.request(3, 24, 0x30, true));
+    assert(s.request(3, 25, 0x30, false));
+    assert(!s.request(4, 26, 0x30, false));
     // Follow the actual runtime hold table through approach, wall, handoff,
     // release and an unrelated ledge. Holding never affects other actors.
     const auto saved = wwhd_t60_frame;

@@ -29,6 +29,7 @@ struct Once {
 };
 Once g_ctl, g_player, g_camtimer, g_camgroup, g_cammap;
 int g_ui_depth = 0;
+thread_local int g_collision_depth = 0;  // FORK: synchronous Hybrid Move callbacks only
 uint32_t g_n[kWhatN][2][4];  // [what][ran][pass kind]
 uint64_t g_t0 = 0;
 int pass_kind() {
@@ -108,7 +109,12 @@ bool camera_map_counts() {
     count(kCamMap, ran);
     return ran;
 }
-bool se_step_logic() { return g_ui_depth > 0 && sub_step(); }
+// Both mDoAud and the nested JAIZel start check this gate. Keep the
+// display-only hold even when a scope is active.
+bool se_step_logic() { return (g_ui_depth > 0 || g_collision_depth > 0) && sub_step(); }
+extern "C" __attribute__((visibility("default"))) void wwhd_fork_collision_audio(int enter) {
+    g_collision_depth += enter ? 1 : -1;
+}
 void ui_step(bool enter) { g_ui_depth += enter ? 1 : -1; }
 
 void count(What w, bool ran) {

@@ -55,7 +55,15 @@ omit the shader template, so new shaders can compile during play.
   `hybrid_clock_test.cpp` with `runtime/src/t60/t60.cpp` and
   `runtime/src/t60/t60_camera_input.cpp`.
 - On Windows, `pwsh -File tools/fork/hybrid-check.ps1` runs these checks,
-  the [Hybrid 60](hybrid-60.md) gameplay harnesses and the source audit.
-  It takes optional `-Compiler`, `-Python` and `-CTest` paths.
+  the [Hybrid 60](hybrid-60.md) gameplay harnesses, scenario verifier
+  tests in both repos and the source audit. Use matching working trees.
+  The script takes optional `-Compiler`, `-Python` and `-CTest` paths.
+  If a Windows Python launcher fails, pass a working interpreter and
+  point `-CTest` directly at `venv/Lib/site-packages/cmake/data/bin/ctest.exe`
+  in the toolchain.
+  For [Hybrid acceptance](hybrid-60.md#what-counts-as-correct), check
+  uninterrupted motion and timing at common times and the intervening
+  simulation steps. A passing run alone cannot justify drift or a changed
+  outcome. Trace the latter to a proven, more precise interaction.
 - See [bloom](bloom.md) and [gyro](controller-gyro.md) for the filter probe
   and virtual controller tests.
