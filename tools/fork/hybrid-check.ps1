@@ -40,7 +40,7 @@ try {
     if ($LASTEXITCODE) { throw 'Failure in hybrid_world' }
     Write-Output 'PASS hybrid_world'
     $failed = @()
-    foreach ($name in 'hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
+    foreach ($name in 'hero_mode','hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
             'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks',
             'hybrid_projectile_actors','hybrid_puzzles','hybrid_environment',
             'hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops',

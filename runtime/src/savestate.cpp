@@ -30,6 +30,7 @@ void t60_test_rng_restart();  // (t60/t60_test_rng.cpp: WWHD_TEST_RNG_KEYED's dr
 #include <vector>
 #include "game_hooks.h"
 #include "state_load_result.h"
+#include "fork/hero_mode.h" // FORK
 #include "mods/fast_forward.h"
 #include "mods/story_store.h"
 #include "mods/story_block.h"
@@ -952,6 +953,7 @@ bool do_load(const std::shared_ptr<Snapshot>& s) {
             return refused("native event transaction");
         }
     }
+    fork_hero::control.reset(); // FORK: the restored state owns the difficulty
     restore_memory(*s);s->load_applied=true;  // the host's controller choice stays (controller_reapply: the game follows it)
     Reader r = s->section(kSecAllocs);
     mem::raise_runtime_top(r.u32());
@@ -1362,6 +1364,7 @@ bool capture_portable(Cpu* c, pstate::State& s, std::string& why) {
 
 // the HD per-file sections into the live game (SaveMgr 02720D34 direction: live <- stored)
 void apply_hd_sections(Cpu* c, const pstate::State& s) {
+    fork_hero::control.reset(); // FORK: discard pending changes on portable loads, too
     const uint32_t hd = ld32(kSaveInfoPtr) + kHdArea, buf = scratch();
     for (auto& h : kHdSections) {
         memcpy(mem::ptr(buf), (s.*h.field).data(), h.size);

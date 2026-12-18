@@ -6,6 +6,7 @@
 #include "gfx/auto_pip_options.h"
 #include "fork/character_light.h" // FORK
 #include "fork/bloom.h" // FORK
+#include "fork/hero_mode.h" // FORK
 #include "platform/touch_options.h"
 #include <mutex>
 // In-game settings overlay: the Dear ImGui user interface (see overlay.h). The renderers draw the
@@ -668,6 +669,13 @@ void tab_saves() {
         ImGui::EndDisabled();
         if (loaded) help("Gives your hero a new name on this save file, up to 16 characters (the file select shows the first 8). It's kept the next time you save.");
         else note("Load a save file first.");
+        // FORK: this is part of the active file, so keep it out of settings.ini.
+        const auto hero = fork_hero::control.view();
+        bool enabled = loaded && hero.enabled;
+        ImGui::BeginDisabled(!loaded || hero.slot < 0);
+        if (ImGui::Checkbox("Hero Mode", &enabled)) fork_hero::control.request(hero, enabled);
+        ImGui::EndDisabled();
+        if (loaded) help("Doubles damage and disables heart drops. Save in-game to keep this change.");
     }
     heading("Save states");
     const bool full = ss::full_states();

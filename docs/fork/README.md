@@ -11,6 +11,7 @@ Accept a changed outcome only when a more precise interaction explains it.
 
 | Feature | Where to find it |
 |---|---|
+| [Hero Mode](hero-mode.md) | **F1 → Saves → Save file → Hero Mode**. Change difficulty during play and save normally to keep it. |
 | [Character lighting](lighting.md) | **F1 → Graphics → Character lighting**. Press **F8** to compare with the original while playing. |
 | [Ambient occlusion](lighting.md#ambient-occlusion) | **Graphics → Effects → Ambient occlusion strength** |
 | [3× bloom](bloom.md) | **Graphics → Effects → 3x bloom resolution**. Bloom strength is separate. |
