@@ -10,6 +10,7 @@ using u32=unsigned; using u8=unsigned char; using s16=short; using s32=int; usin
 using u16=unsigned short; using s8=signed char;
 template<class T> using be=T;
 float wwhd_t60_dt=.5f;
+extern "C" { unsigned wwhd_fork_hit_stop_steps=0; }
 u32 wwhd_t60_tick30,wwhd_t60_steps=2,wwhd_t60_first,wwhd_t60_step_counter,wwhd_t60_stepk;
 unsigned hybrid=1, held;
 extern "C" unsigned wwhd_fork_hybrid(){return hybrid;}

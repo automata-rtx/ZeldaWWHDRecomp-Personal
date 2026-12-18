@@ -13,6 +13,18 @@ int main() {
     using namespace fork::hybrid;
     assert(!active() && !requested());
     t60::set_n(4);
+    for (unsigned id = 1; id <= 64; ++id) {
+        wwhd_t60_hold30_request(id);
+        wwhd_t60_hold30_request(id);
+        assert(!wwhd_t60_held(id));
+    }
+    ++wwhd_t60_frame;
+    for (unsigned id = 1; id <= 64; ++id) assert(wwhd_t60_held(id));
+    wwhd_t60_hold30_request(42);
+    ++wwhd_t60_frame;
+    for (unsigned id = 1; id <= 64; ++id) assert(bool(wwhd_t60_held(id)) == (id == 42));
+    t60::reset_pair();
+    assert(!wwhd_t60_held(42));
     uint64_t frame = 0;
     t60::pass_begin(true, false, 0, 4, ++frame);
     for (int rate = 60; rate <= 240; ++rate) {

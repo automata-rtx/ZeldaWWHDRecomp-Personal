@@ -7,11 +7,12 @@ param(
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $fixtures = [ordered]@{
-    walk_input = 'hop-launch','dodge-input'
-    cut_input = 'thrust-thaw'
+    walk_input = 'hop-launch','dodge-input','swim-thaw','swim-reverse','swim-board'
+    cut_input = 'thrust-thaw','scene-clock'
+    interruptions = 'pause-clock','actor-resume','pause-duration'
     blade = 'sword-handoff'
     projectile_flight = 'arrow-water','arrow-rebound'
-    st_parts = 'head-damage','upper-landing'
+    st_parts = 'head-damage','upper-landing','paused-flight'
     rope_lifts = 'rope-hint'
     sailing = 'swift-wind'
     water = 'landing-turn'
@@ -26,7 +27,7 @@ $missing = @()
 $errors = @()
 foreach ($name in $fixtures.Keys) {
     $options = @{ Compiler = $Compiler }
-    if ($name -eq 'walk_input') { $options.Python = $Python }
+    if ($name -in 'walk_input','water') { $options.Python = $Python }
     if ($name -in 'walk_input','cut_input') { $options.NegativeControls = $true }
     $seen = @{}
     $errorText = ''

@@ -3,6 +3,7 @@
 #include "SSystem/SComponent/c_cc_s.h"
 #include "d/fork_beam_server.h"
 #include "d/fork_projectile_server.h"
+#include "d/fork_boss_contact.h"
 #include "d/fork_enemy_server.h"
 namespace sources {
 #include "templates.inc"

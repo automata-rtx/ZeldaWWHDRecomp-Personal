@@ -101,7 +101,10 @@ u32 daPy_lk_c::seStartSwordCut(u32) { return 0; }
 
 // Virtual CrossAtTg service for a horizontal capsule at guard mid-height.
 // The scenario oracle below uses prescribed tip travel, never these endpoints.
+bool rallyCross(u32 capsule,u32 sphere,cXyz* point);
+bool rallyHit(u32 at,u32 tg);
 bool lessonCross(u32 capsule,u32 cylinder,cXyz* point) {
+    if (cylinder!=gabi::ea(&teacher->mGuardCyl.mCyl)) return rallyCross(capsule,cylinder,point);
     auto a=gabi::at<cXyz>(capsule)->get(), b=gabi::at<cXyz>(capsule+12)->get();
     auto& cyl=*gabi::at<cM3dGCyl>(cylinder);
     auto c=cyl.mCenter.get();
@@ -112,6 +115,7 @@ bool lessonCross(u32 capsule,u32 cylinder,cXyz* point) {
     return std::hypot(point->x-c.x,point->z-c.z)<cyl.mRadius+gabi::load<float>(capsule+24);
 }
 void lessonHit(u32 at,u32 tg) {
+    if (rallyHit(at,tg)) return;
     auto* source=gabi::at<dCcD_GObjInf>(at);
     auto* target=gabi::at<dCcD_GObjInf>(tg);
     hybridCheck("sword-handoff",target==&teacher->mGuardCyl && source==&hero->mAtCps[1] &&
@@ -122,6 +126,33 @@ void lessonHit(u32 at,u32 tg) {
     target->mGObjTg.mAc=hero;
     target->mGObjTg.mApid=hero->mBsPcId;
     daJi1_TgHitCallback(teacher,target,hero,source);
+}
+
+// Real Link cut window and capsule producer for the moving ball fixture.
+void rallyBlade(int play) {
+    if (play==11) {
+        std::memset(static_cast<void*>(hero),0,sizeof(*hero));
+        for (auto& part : hero->mAtCps) {
+            lessonCollider(gabi::ea(&part),gabi::ea(&hero->mStts),gabi::ea(hero),201,0xa8);
+            part.mObjAt.mSPrm=2;
+            part.mAtType=2;
+            gabi::store<float>(gabi::ea(part.mCps)+24,30);
+        }
+        hero->mEquipItem=0x103;
+        hero->mProcName=0xa8;
+        hero->mCurProc=0x42;
+        hero->mCutType=2;
+        hero->mSwordAtScale=2.5f;
+        hero->mFrameCtrlUnder[0].mRate=1.2f;
+    }
+    hero->mOldSwordTopPos.copy(hero->mSwordTopPos);
+    hero->mOldSwordRootPos.copy(hero->mSwordRootPos);
+    hero->mSwordTopPos.set(0,0,-60);
+    hero->mSwordRootPos.set(0,0,-100);
+    hero->mResetFlg0=0;
+    hero->mFrameCtrlUnder[0].mFrame=(80+12*play)/20.f;
+    hero->procCutF();
+    hero->setCollision();
 }
 
 enum class Path { Last, Miss, Late, Blocked, Wrong, Removed, Reenter };

@@ -120,7 +120,7 @@ static void finish() {
 }
 
 static void isolated() {
-    for (Kind kind : {Moblin, Bokoblin, Chu}) {
+    for (Kind kind : {Moblin, Bokoblin, Darknut, Chu}) {
         fresh();
         Actor a(0,Link,0), b(1,kind,72);
         b.start(); a.start();
@@ -158,7 +158,7 @@ static void isolated() {
             b.c->mObjCo.mSPrm = b.c->mObjCo.mSPrm & ~0x100u;
         }
     }
-    for (Kind k : {Bokoblin,Chu}) {
+    for (Kind k : {Bokoblin,Darknut,Chu}) {
         for (float d : {80.125f,80.f,75.f,81.f,75.f}) {
             fresh();
             Actor a(0,Link,0), b(1,k,d == 75 ? 45.f : d,d == 75 ? 60.f : 0);
@@ -181,7 +181,7 @@ static void isolated() {
     // Shallow, deep and coincident cylinder centers. Both implementations
     // should retain the 90/10 split and the native +X coincident fallback.
     rank_tbl[5][7] = 90;
-    for (Kind k : {Moblin,Bokoblin}) {
+    for (Kind k : {Moblin,Bokoblin,Darknut}) {
         for (float gap : {79.875f,72.f,8.f,0.f}) {
             fresh();
             Actor link(0,Link,0), enemy(1,k,gap);
@@ -198,7 +198,7 @@ static void isolated() {
 static void chain() {
     // AB depth 8 -> -6,+2. The correction changes BC depth 2 to 4
     // before BC is sampled. B's zero total cannot identify either pair.
-    for (Kind k : {Moblin,Bokoblin}) {
+    for (Kind k : {Moblin,Bokoblin,Darknut}) {
         fresh();
         Actor a(0,Link,0), b(1,Moblin,72), c(2,k,180);
         a.start(); b.start(); c.start();
@@ -595,7 +595,7 @@ static void transitions() {
 }
 
 static void mixed() {
-    for (Kind k : {Moblin,Bokoblin,Chu}) {
+    for (Kind k : {Moblin,Bokoblin,Darknut,Chu}) {
         for (bool reverse : {false,true}) {
             fresh();
             Actor a(0,k,0), b(1,Chu,102);
@@ -642,6 +642,112 @@ static void mixed() {
     check(a.raw()); check(b.raw());
 }
 
+static void chuClosing() {
+    rank_tbl[3][3]=50;
+    enum { crossing, tangent, miss, high, heldActor, disabled, impactHit,
+           missing, changed, electric, attacking, maskedAttack, noStep, legacy,
+           native, midOnly, both, last };
+    for (bool reverse : {false,true}) for (int test=crossing; test<last; ++test) {
+        fresh();
+        auto* a=gabi::at<cc_class>(0xa000);
+        auto* b=gabi::at<cc_class>(0xc000);
+        const bool midHit=test==midOnly || test==both;
+        auto spend=[](cc_class* i) {
+            auto* v=gabi::at<cXyz>(0x7600);
+            cc_t60_push_step(i,v);
+            auto extraStep=extra(gabi::ea(&i->mStts),.5f*v->x,.5f*v->z);
+            return .5f*v->x + extraStep.x;
+        };
+        for (auto* i : {a,b}) {
+            auto& st=i->mStts;
+            auto& c=i->mCyl;
+            st.m_apid = i==a ? 11 : 22;
+            i->actor.mBsPcId=st.m_apid;
+            st.mp_actor=&i->actor;
+            st.m_weight=50;
+            st.m_cc_move.set(0,0,0);
+            c.mStts=&st;
+            c.mCyl.mRadius=35;
+            c.mCyl.mHeight=100;
+            c.mObjCo.mSPrm=0x74;
+            c.mObjAt.mSPrm=c.mObjAt.mRPrm=c.mObjTg.mRPrm=c.mObjCo.mRPrm=0;
+            c.mGObjCo.mSPrm=0;
+            c.mCyl.mCenter.set(i==a ? 0 : test==native ? 69 : 71,0,0);
+            i->actor.current.pos.set(i==a ? .375f : midHit ? 69.875f : 70.625f,0,0);
+            i->mCurrAction=CC_ACTION_NORMAL;
+            i->mElectricState=i->mStoneState=0;
+            near(spend(i),0);
+            s_ccT60AtMasked[gabi::ea(i)]=i==b && test==maskedAttack ? 3 : 2;
+            cc_publish_walk(i);
+        }
+        finish();
+        for (auto* i : {a,b}) {
+            auto& c=i->mCyl;
+            c.mObjCo.mSPrm=0x75;
+            if (i!=b || test!=noStep) near(spend(i),midHit ? (i==a ? -.125f : .125f) : 0);
+            i->actor.current.pos.set(i==a ? .75f : test==tangent ? 70.75f :
+                test==miss || test==midOnly ? 71.f : 70.25f,i==b && test==high ? 101 : 0,0);
+            if (i==b && test==electric) i->mElectricState=1;
+            if (i==b && test==attacking) c.mObjAt.mSPrm=1;
+            if (test==legacy) owner=0;
+            s_ccT60AtMasked.erase(gabi::ea(i));
+            cc_publish_walk(i);
+        }
+        s->mpObjCo[reverse]=&a->mCyl;
+        s->mpObjCo[!reverse]=&b->mCyl;
+        s->mObjCoCount=test==missing ? 1 : 2;
+        if (test==heldActor) held=b->mStts.m_apid;
+        if (test==disabled) b->mCyl.mObjCo.mSPrm=0x74;
+        if (test==impactHit) b->mCyl.mObjTg.mRPrm=1;
+        if (test==changed) b->actor.mBsPcId=999;
+        // Only the native control has intersecting frame-start cylinders.
+        if (test==native)
+            s->SetPosCorrect(&a->mCyl,&a->mCyl.mCyl.mCenter,&b->mCyl,&b->mCyl.mCyl.mCenter,1);
+        s->MoveAfterCheck();
+        s->MoveAfterCheck();
+        owner=1;
+        const float share=test==native ? .5f : test==crossing ? .25f : test==both ? .125f : 0;
+        near(a->mStts.m_cc_move.x,-share);
+        near(b->mStts.m_cc_move.x,share);
+        CHECK(calls==unsigned(test==native));
+        if (test!=native) {
+            near(a->mCyl.mCyl.mCenter.x,0);
+            near(b->mCyl.mCyl.mCenter.x,71);
+            CHECK(!a->mCyl.mObjCo.mRPrm && !b->mCyl.mObjCo.mRPrm);
+        }
+        held=0;
+        phase(false);
+        const float next=.5f*share+(midHit ? .125f : 0);
+        near(spend(a),-next); near(spend(b),next);
+        a->mStts.m_cc_move.set(0,0,0);
+        b->mStts.m_cc_move.set(0,0,0);
+        phase(true);
+        near(spend(a),-.5f*share); near(spend(b),.5f*share);
+    }
+    // Link's registered center has advanced since the midpoint. Only
+    // the walker uses a separate closing position. Check unequal ranks.
+    for (bool reverse : {false,true}) {
+        fresh();
+        Actor link(0,Link,0), chu(1,Chu,61);
+        chu.c->mCyl.mRadius=35;
+        chu.st->m_weight=50;
+        rank_tbl[3][5]=90;
+        link.start(); chu.start(); finish();
+        check(link.move()); check(chu.move());
+        link.c->mCyl.mCenter.x=.5f;
+        chu.c->mObjCo.mSPrm=0x75;
+        auto* point=gabi::at<cXyz>(0x7600);
+        point->set(58.5f,0,0);
+        body(Chu,chu.c,chu.st,point);
+        s->mpObjCo[reverse]=link.c;
+        s->mpObjCo[!reverse]=chu.c;
+        s->mObjCoCount=2;
+        collide(link,chu);
+        s->MoveAfterCheck();
+        check(link.raw(),-.2f); check(chu.raw(),1.8f);
+        CHECK(!calls);
+    }
+}
 static void capacity() {
     fresh();
     // 90 isolated triples, 270 bodies and 270 contacts. In each triple
@@ -781,7 +887,7 @@ static void companions() {
     // the original weight split assigns the entire shift to the enemy.
     rank_tbl[7][9]=100;
     rank_tbl[9][7]=0;
-    for (float radius : {20.f,30.f}) for (Kind k : {Moblin,Bokoblin})
+    for (float radius : {20.f,30.f}) for (Kind k : {Moblin,Bokoblin,Darknut})
     for (bool first : {true,false}) for (float depth : {4.f,-.25f}) {
         fresh();
         Actor player(0,Companion,0), enemy(1,k,radius+55-depth);
@@ -970,6 +1076,7 @@ int main() {
     external();
     transitions();
     mixed();
+    chuClosing();
     capacity();
     writers();
     cancellation();

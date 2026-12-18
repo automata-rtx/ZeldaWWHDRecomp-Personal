@@ -48,6 +48,38 @@ int main() {
             m388 = rebuild ? (float)((float)(v * (360.0 / 65536)) / pitch_max) : m;
         }
     };
+    // One mouse impulse per physical read. A held midpoint has no
+    // consumer, while a decoupled camera can still take the first read.
+    for (bool held : {false,true}) for (int phase : {0,1,2}) {
+        Look look;
+        Game game{0,0,0,true};
+        double yaw=0, pitch=0;
+        for (int i=0; i<4; ++i) {
+            const float dx = i<2 && (i==phase || phase==2) ? 2.f : 0.f;
+            look.record(dx,-dx/2,10+i,1,7,0x94,held && i==1);
+            if (held && !i) continue;
+            float x,y;
+            look.take(x,y);
+            auto turn=subject_step(x,y,yaw,pitch,.04,90,70,game.m388,false);
+            game.run(turn.x,turn.y,.04f,90,70,false);
+            yaw=turn.rest_yaw;
+            pitch=turn.rest_pitch;
+            look.take(x,y);
+            assert(!x && !y);
+        }
+        const int count=phase==2?2:1;
+        assert(std::abs(game.yaw-2*count*kUnitsPerDegree)<=.5);
+        assert(std::abs(game.v+count*kUnitsPerDegree)<=.5);
+    }
+    // A new action, ID, epoch, gap, normal first read or already
+    // consumed sample must never inject motion into the new view.
+    for (int change=0; change<6; ++change) {
+        Look look;
+        look.record(3,-2,10,1,7,0x94,false);
+        if (change==5) { float x,y; look.take(x,y); }
+        look.record(1,2,11+(change==1),1+(change==2),7+(change==3),0x94+(change==4),change!=0);
+        assert(look.x==1 && look.y==2);
+    }
     struct Style { double k, yaw, pitch; };
     for (Style st : {Style{.04, 90, 70}, Style{.04, 90, 60}, Style{.04, 90, 50}, Style{.04 * (1 - .75 * .6), 90, 70}}) {
         for (bool rebuild : {true, false}) {
@@ -91,5 +123,5 @@ int main() {
     }
     assert(landing(0) == 0 && landing(3) == 3.5 && landing(-3) == -3.5);
     assert(kMouseViewEase == 1.0);
-    puts("camera_mouse: aiming procedures, yaw speed, fallback stick, first-person mouse steps PASS");
+    puts("camera_mouse: aiming procedures, yaw speed, fallback stick, first-person mouse steps, held aim PASS");
 }

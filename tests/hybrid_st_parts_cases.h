@@ -5,8 +5,19 @@ static void headDamage() {
     // stationary in its post-bounce wait. The normal sword does 2 damage,
     // with the extra 2 reserved for an independent strong spin strike.
     for(int leg:{0,1}) for(bool strong:{false,true}) for(bool miss:{false,true})
-    for(bool retry:{false,true}) {
+    for(bool retry:{false,true}) for(Gap gap:{Gap::None,Gap::Menu,Gap::HitStop,Gap::MissedLive})
+    for(int reader:{0,1,2,3,4}) for(bool resumeMid:{false,true}) {
+        // A brief hit on the first vulnerable Move. Omit the closing
+        // reader alone or both live turns. Then try a new attacker (2), a
+        // retired strike (3) and an intervening skull decision (4).
+        if(resumeMid && !reader) continue;
+        if(reader && (gap!=Gap::MissedLive || !retry || leg || miss)) continue;
         if(retry && !strong) continue;
+        if(!retry && gap!=Gap::None) continue;
+        // For a live gap, keep the skull's damage reader and both actors'
+        // timers running. Omit only the two intervening spin submissions.
+        const bool live=gap==Gap::MissedLive && !reader;
+        const int close=live?7:5;
         setup();
         auto& h=detached(15,6,0,0);
         h.mWaitTimer=7;
@@ -35,9 +46,14 @@ static void headDamage() {
         unsigned reads=0;
         for(int i=0;i<=9;i++) {
             resetScene();
+            if (retry && i==leg+1) skipPair(Gap::HitStop);
+            if (i==5 && !live && !resumeMid) skipPair(gap);
+            if (i==5 && reader==2) ++p.mBsPcId;
+            if (i==5 && reader==3) fork60::stalfos::clearHits(gabi::ea(a),a->mBsPcId);
+            if (i==5 && reader==4) ++a->mFrameCounter;
             phase(i&1);
             link.flags=0;
-            if(i<=5) {
+            if(i<=close) {
                 lkT60_procOpen(gabi::ea(&link.mCurProc));
                 if(!link.dispatch()) link.flags=lkT60AtHold::held(lkT60_frameTag(),link.mCurProc);
                 else if(!i) link.procJumpCut();
@@ -46,11 +62,11 @@ static void headDamage() {
                 lkT60AtHold::note(link.flags,lkT60_frameTag(),link.mCurProc);
             }
             const int before=a->health;
-            execute(a);
+            if (!(resumeMid && i==5)) execute(a);
             const bool turned=strong && i>=2;
             hybridCheck("head-damage",p.mCutType==(turned?8:10) && !p.mCutCount &&
                         p.mStrongJumpCut==strong && (i>=2 || (link.flags&2)) &&
-                        (!turned || i>5 || bool(link.flags&2)==(i>=4)) &&
+                        (!turned || i>close || bool(link.flags&2)==(i>=4)) &&
                         link.mAtCps->mAtp==2 && link.mAtCps->mGObjAt.mSpl==!strong,
                         "leg=%d step=%d strong=%d live cut=%d latch=%d flags=%x",
                         leg,i,strong,int(p.mCutType),int(p.mStrongJumpCut),link.flags);
@@ -59,7 +75,7 @@ static void headDamage() {
             // separately so excess jump damage cannot mask a missed spin.
             const int firstRead=1+2*leg;
             const bool jumpHit=!miss && i==firstRead;
-            const bool spinHit=retry && i==firstRead+4;
+            const bool spinHit=reader<2 && retry && i==(leg?close+2:resumeMid?7:5);
             const int debit=jumpHit?2:spinHit?4:0;
             reads+=jumpHit || spinHit;
             hybridCheck("head-damage",headHits==reads && notices==reads && sounds==reads &&
@@ -67,8 +83,8 @@ static void headDamage() {
                         (!debit || (attackType==1 && baseDamage==2 &&
                          cutBit==(spinHit?0x80:0x100) && hitSound==(spinHit?0:2) &&
                          a->mNoHitTimer==(strong?2:5))),
-                        "jump=%s strong=%d miss=%d retry=%d step=%d hp=%d expected=%d reads=%d/%u bit=%x sound=%u protection=%d",
-                        leg?"closing":"midpoint",strong,miss,retry,i,int(a->health),before-debit,
+                        "jump=%s strong=%d miss=%d retry=%d reader=%d mid=%d step=%d hp=%d expected=%d reads=%d/%u bit=%x sound=%u protection=%d",
+                        leg?"closing":"midpoint",strong,miss,retry,reader,resumeMid,i,int(a->health),before-debit,
                         headHits,reads,cutBit,hitSound,int(a->mNoHitTimer));
             // Distance from the skull to this axial segment is |x|.
             // Combined radius 45+20. Other half is one unit clear.
@@ -81,9 +97,14 @@ static void headDamage() {
             }
             // Separate spin window. Hold the first active radius fixed for
             // this pair. Move two units across 108+45 on the selected leg.
-            if(turned && (link.flags&2)) {
-                auto& cyl=gabi::at<dCcD_Cyl>(cylinder)->mCyl;
-                if(retry && i==leg+4) p.current.pos.z=-152;
+            const bool spinSample=turned && (i==4 || (!reader && i==close));
+            if(spinSample && (link.flags&2)) {
+                auto& attack=*gabi::at<dCcD_Cyl>(cylinder);
+                auto& cyl=attack.mCyl;
+                const float start=p.current.pos.z;
+                if(retry && i==(leg?close:4)) p.current.pos.z=-152;
+                attack.mGObjAt.mVec.set(0,0,i==4?0.f:p.current.pos.z-start);
+                tg.mGObjTg.mRVec.set(0,0,-999);
                 cyl.mCenter.copy(p.current.pos);
                 cyl.mRadius=link.m35A4*.5f+18;
                 cyl.mHeight=100;
@@ -91,15 +112,34 @@ static void headDamage() {
                 submit(cylinder);
             }
             scene().ChkAtTg();
-            if(i<2 || (turned && (i==4 || i==5))) {
+            if (spinSample && retry && leg && i==4)
+                hybridCheck("head-damage",mask==unsigned(miss),
+                            "midpoint spin prior jump=%d submitted=%x",!miss,mask);
+            if (resumeMid && reader==1 && i==6)
+                hybridCheck("head-damage",!mask && (tg.mObjTg.mRPrm&1) && tg.mObjTg.mHitObj==cylinder &&
+                            a->mNoHitTimer==1,"pending skull hit lost at resumed midpoint, mask=%x",mask);
+            if (spinSample && retry && leg && i==close) {
+                // Two units over a half-tick give four per original tick.
+                // A prior closing jump protects the skull at step 4, so it
+                // only sees the initial full-frame spin (StartCAt is zero).
+                // A fresh submission after a live gap keeps its own vector.
+                auto& v=tg.mGObjTg.mRVec;
+                const float expected=live?2.f:miss?4.f:0.f;
+                hybridCheck("head-damage",v.x==0 && v.y==0 && v.z==expected &&
+                            gabi::at<dCcD_Cyl>(cylinder)->mGObjAt.mVec.z==2,
+                            "closing spin gap=%d prior jump=%d received z=%g expected=%g",int(gap),!miss,double(v.z),expected);
+            }
+            if(i<2 || spinSample) {
                 const unsigned addr=i<2?sword:cylinder;
                 auto& at=gabi::at<dCcD_GObjInf>(addr)->mObjAt;
-                const bool hit=(!miss && i==leg) || (retry && i==leg+4);
+                // A sustained spin may register again after a live gap.
+                // Protection above still forbids a second damage debit.
+                const bool hit=(!miss && i==leg) || (retry && i==(leg?close:4)) || (live && i==close);
                 const auto center=tg.mSph.mCenter.get();
                 hybridCheck("head-damage",center.x==0 && center.y==0 && center.z==0 && tg.mSph.mRadius==45 &&
                             bool(tg.mObjTg.mRPrm&1)==hit && bool(at.mRPrm&1)==hit &&
                             (!hit || (tg.mObjTg.mHitObj==addr && at.mHitObj==gabi::ea(&tg))),
-                            "leg=%d step=%d expected contact=%d source=%x target=%x",leg,i,hit,
+                            "leg=%d step=%d gap=%d expected contact=%d source=%x target=%x",leg,i,int(gap),hit,
                             unsigned(at.mHitObj),unsigned(tg.mObjTg.mHitObj));
             }
         }

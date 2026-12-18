@@ -24,7 +24,7 @@ template<class T> unsigned ea(T*) { return 92; }
 template<class T> T load(unsigned p) {
     switch (p) {
     case 0x101FF558: return frame;
-    case 0x1046F0B0+0x5B34: return 800;
+    case 0x1046F0B0+0x5B34: return static_cast<T>(800);
     case 804: return 17;
     case 404: return 18;
     case 500+0x0E: return carrierProfile;

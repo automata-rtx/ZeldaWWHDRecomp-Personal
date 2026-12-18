@@ -68,6 +68,43 @@ movement flags each step but computes the global yaw difference at 30 Hz
 their own yaw history before enabling rotational carry. Changing the
 global mask alone cannot advance an actor whose execute was skipped.
 
+## Hybrid floor coverage
+
+`fork_surface_rate.h` checks a live publication for the specific carrier.
+A rider running first can use the preceding sample. Loss of support, a
+held carrier, a changed process ID or an expired sample invalidates it.
+Link checks the floor after closing movement and ground correction.
+Carried objects and damage reactions use the same eligibility rule.
+
+- **Rope bridges.** A built span evaluates the constrained plank chain
+  halfway, rebuilds its collision and checks rope contacts. Finish the
+  interval from its original controls with live rider and cut inputs.
+  Each submitted rope has its own sword and projectile hit history.
+  A cut can register on either half. The load threshold for breaking the
+  entire span still accumulates on closing steps. Check a heavy landing
+  with both ropes cut for premature collapse and duplicate debris.
+  Initial construction and the scripted rider freeze keep their own timing.
+  Broken planks can move without supporting anyone.
+- **Forbidden Woods lily pads.** Evaluate the animation, joint sway and
+  skinned collision halfway. Advance the command clock once per interval
+  so braking, waits and restart sounds keep their duration.
+- **Rider correction.** Save the three vertices under each tracked rider
+  or attached projectile. The native correction keeps its own height
+  rules. Skip stale, collapsed or reassigned faces. Test a rider who misses
+  a step alongside one who moves twice. Climbing still needs a rigid grip.
+- **Light bridges and tower stairs.** Sample the switch or collapse signal
+  each half. Check support separately from fades, debris and the script
+  that issues the signal. A slower rider cannot delay registration or
+  removal. Tower stair transform updates still defer for untracked riders
+  to avoid losing half of their movement. Test a full registry, a brief
+  landing and a break with an untracked passenger.
+- **[Boss arenas](hybrid-bosses.md).** Molgera's active sand refreshes its
+  collision heightfield and saved triangles between boss decisions. Check
+  the dent, slopes, damage and release together. Gohma's stationary boards
+  and valid floor can support two player updates. Kalle's resting flower
+  tracks each of the six meshes separately. A scripted move or invalid
+  replacement can still require the original update.
+
 ## Coverage and rollout
 
 Start with the lift floor and an accelerated lift. Then test a rotating

@@ -11,6 +11,7 @@ struct base_process_class {
     bool paused = false;
     int calls = 0;
     float dt = 0;
+    unsigned mParameters = 0;
 };
 static int wwhd_fork_hlift_profile(){ return 0; }
 static int fpcPause_IsEnable(base_process_class* p,int){ return p->paused; }
@@ -32,9 +33,17 @@ static void t60_pystat_link(){}
 namespace t60py { static void note(unsigned){} }
 namespace gabi {
 using ::gabi::ea;
-template<class T> T load(unsigned){return 0;}
+static unsigned player, sceneMode;
+template<class T> T load(unsigned address){
+    if (!player) return T(sceneMode);
+    return T(address==0 ? player : address==player+4 ? 42 : 0xA8);
+}
 template<class T> T call(unsigned,base_process_class*){return 1;}
 }
+static int wwhd_t60_world60;
+static unsigned shotKey, shotStamp;
+static void wwhd_t60_latch_set(unsigned key,unsigned stamp) { shotKey=key; shotStamp=stamp; }
+static int wwhd_t60_latch_pending(unsigned key,unsigned stamp) { return key==shotKey && stamp==shotStamp; }
 static BOOL fpcBs_Execute(base_process_class* p) {
     ++p->calls;
     p->dt=t60::dt();
@@ -53,6 +62,62 @@ static void dispatch(daTagLight::Act_c& d) {
 }
 static void profiles() {
     base_process_class scene{7,12}, wind{0x13,13};
+    for (int init : {1,2}) for (unsigned mode : {0u,1u,2u}) for (unsigned hybrid : {0u,1u}) {
+        base_process_class paused{7,12};
+        sample(0,hybrid);
+        paused.paused=true;
+        paused.mInitState=init;
+        gabi::sceneMode=mode;
+        wwhd_t60_world60=0;
+        CHECK(!fpcEx_Execute(&paused) && !paused.calls);
+        CHECK(wwhd_t60_world60==int(hybrid && init==2 && mode==1));
+    }
+    gabi::sceneMode=0;
+    gabi::player=100;
+    heldId=42;
+    for (unsigned hybrid : {0u,1u}) {
+        base_process_class camera{0x1DC,43}, link{0xA8,42}, hook{0xA9,44};
+        sample(0,hybrid);
+        CHECK(!fpcEx_Execute(&link) && !fpcEx_Execute(&hook));
+        CHECK(bool(fpcEx_Execute(&camera))==bool(hybrid));
+        sample(1,hybrid);
+        CHECK(fpcEx_Execute(&camera) && camera.calls==int(1+hybrid) && camera.dt==(hybrid?.5f:1.f));
+        CHECK(fpcEx_Execute(&link) && link.calls==1 && link.dt==1.f);
+    }
+    for (unsigned start : {0u,1u,2u,3u}) {
+        base_process_class tip{0xA9,45};
+        tip.mParameters=start;
+        sample(0);
+        CHECK(bool(fpcEx_Execute(&tip))==(start==1));
+        tip.mParameters=start==1 ? 2 : 1;
+        sample(1);
+        CHECK(fpcEx_Execute(&tip) && tip.calls==(start==1?2:1) && tip.dt==(start==1?.5f:1.f));
+    }
+    heldId=gabi::player=0;
+    // Bosses, separate parts, ground and player weapons. Test the actual
+    // table and both dispatches. Actor fixtures separately have to prove
+    // that execution reaches motion, registration and the receiving side.
+    gabi::player=0x1000;
+    for (int id : {0xea,0xdf,0xfa,0x64,0x1be,0xeb,0xec,0xed,0xf0,0x126,
+                   0xee,0xef,0xd3,0xd4,0xd9,0xda,0xdb,0xa9,0xf1,0xf2,
+                   0xf3,0xf4,0xf5,0x1c0,0xf6,0xd2,0xe1,0xe2,0xd0,0xcc,0xcd,0xcf,0x1d8,0x1b0}) {
+        base_process_class part{id,123};
+        part.mParameters=1;
+        for (int i=0; i<2; ++i) {
+            sample(i);
+            t60_set_dt(1);
+            CHECK(wwhd_t60_proc_converted(id));
+            CHECK(fpcEx_Execute(&part) && part.calls==i+1 && part.dt==.5f && t60::dt()==1);
+        }
+        part.paused=true;
+        sample(0);
+        CHECK(!fpcEx_Execute(&part) && part.calls==2);
+        part.paused=false;
+        wwhd_t60_test_unconvert=id;
+        CHECK(!wwhd_t60_proc_converted(id) && !fpcEx_Execute(&part));
+        wwhd_t60_test_unconvert=0;
+    }
+    gabi::player=0;
     sample(0);
     CHECK(fpcEx_Execute(&scene) && scene.calls==1 && lockCalls==0);
     sample(1);
@@ -64,7 +129,7 @@ static void profiles() {
     sample(1,0);
     CHECK(fpcEx_Execute(&wind) && wind.dt==1);
     for (int id : {0x13,0x26,0x27,0xa5,0x1dc,0xa8,0xbc,0xbd,0xbe,0xd7,0x16f,0x14e,0x5b,0x5c,0x5d,
-                   0x10b,0x110,0x1b,0x1c,0x1d,0x1e,0x1d5}) {
+                   0x10b,0x110,0x1b,0x1c,0x1d,0x1e,0x1d5,0x59,0x66,0x87,0xef,0x1ab}) {
         base_process_class p{id,123};
         for (int i=0; i<2; ++i) {
             sample(i);

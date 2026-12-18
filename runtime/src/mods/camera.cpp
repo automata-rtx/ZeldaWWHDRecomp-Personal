@@ -182,7 +182,7 @@ bool g_synth = false;                 // filter_pad fed the mouse to the right s
 uint64_t g_synth_step = ~0ull;
 // first person and item aims with the mouse camera (issue #558): this step's mouse movement in degrees (right, down
 // after the inversion setting) for CalcSubjectAngle (site_02506CEC), and the last step it turned the view
-float g_look_dx = 0, g_look_dy = 0;
+camera_mouse::Look g_look;
 double g_look_rest_yaw = 0, g_look_rest_pitch = 0;  // game units carried to the next step (camera_mouse::subject_step)
 uint64_t g_look_step = ~0ull, g_look_used_step = ~0ull;
 bool g_subject_own_angle = false;  // subjectCamera computes the subject angle itself this step (Link did not)
@@ -425,12 +425,27 @@ void filter_pad(input::PadState& s) {
         lastLookSample = sample;
         g_look_step = now;
         const float deg = camera_mouse::look_degrees_per_point(mouse_sensitivity(), mouse_first_person_scale());
-        g_look_dx = g_dx * deg * camera_invert::mouse_yaw_sign(invert_camera_x_on());
-        g_look_dy = g_dy * deg * camera_invert::mouse_pitch_sign(input_map::invert_camera_y());
+        const float dx = g_dx * deg * camera_invert::mouse_yaw_sign(invert_camera_x_on());
+        const float dy = g_dy * deg * camera_invert::mouse_pitch_sign(input_map::invert_camera_y());
+#if WWHD_DECOMP
+        // ControllerManager tags this read before pass_begin. The last
+        // pass may have been display-only, so use the read's phase.
+        const auto link = fork::hybrid::active() ? g_link.load(std::memory_order_relaxed) : 0u;
+        const auto id = link ? ld32(link + 4) : 0u;
+        const bool held = link && wwhd_t60_steps == 2 && (wwhd_t60_in_read & 2u) && wwhd_t60_held(id);
+        g_look.record(dx, dy, sample, fork::hybrid::epoch(), id, link ? ld32(link + kCurProc) : 0u, held);
+#else
+        g_look.record(dx, dy, sample, 0, 0, 0, false);
+#endif
         g_dx = g_dy = 0;
-        if (trace_on() && (g_look_dx != 0 || g_look_dy != 0)) trace("mouse look degrees right=%.3f down=%.3f", g_look_dx, g_look_dy);
+        if (trace_on() && (dx != 0 || dy != 0)) trace("mouse look degrees right=%.3f down=%.3f", dx, dy);
     }
-    if (!look) g_look_rest_yaw = g_look_rest_pitch = 0;
+    if (!look) {
+        g_look_rest_yaw = g_look_rest_pitch = 0;
+#if WWHD_DECOMP
+        if (fork::hybrid::active()) g_look = {};
+#endif
+    }
     bool active = (mouse_active && !look) || swipe;
     bool stick_free = std::fabs(s.rx) < 0.2f && std::fabs(s.ry) < 0.2f;
     if (cannon && mouse_active) {
@@ -934,8 +949,8 @@ extern "C" void site_02506CEC(Cpu* c) {
         if (t60::active() && wwhd_t60_steps > 1) {
             if (g_look_used_key == wwhd_t60_step_counter) return;  // its second call in the step (camera after Link)
             g_look_used_key = wwhd_t60_step_counter;
-            g_frame_dx += g_look_dx, g_frame_dy += g_look_dy;
-            g_look_dx = g_look_dy = 0;
+            g_look.take(dx, dy);
+            g_frame_dx += dx, g_frame_dy += dy;
             const bool immediate = fork::hybrid::active(); // FORK: already sampled per step
             dx = immediate ? g_frame_dx : (float)camera_mouse::frame_part(g_frame_dx, wwhd_t60_stepk, wwhd_t60_steps);
             dy = immediate ? g_frame_dy : (float)camera_mouse::frame_part(g_frame_dy, wwhd_t60_stepk, wwhd_t60_steps);
@@ -944,8 +959,7 @@ extern "C" void site_02506CEC(Cpu* c) {
         } else
 #endif
         {
-            dx = g_look_dx, dy = g_look_dy;
-            g_look_dx = g_look_dy = 0;
+            g_look.take(dx, dy);
         }
         if (dx == 0 && dy == 0 && std::fabs(g_look_rest_yaw) < 0.5 && std::fabs(g_look_rest_pitch) < 0.5) return;
         st = camera_mouse::subject_step(dx, dy, g_look_rest_yaw, g_look_rest_pitch, kk.yaw, c->f[28].ps0, c->f[27].ps0,

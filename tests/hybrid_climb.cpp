@@ -27,6 +27,7 @@ template<class R> R call(u32, WallBg*, cBgS_PolyInfo*);
 #include <windows.h>
 
 float wwhd_t60_dt;
+u32 wwhd_fork_hit_stop_steps;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 static unsigned mode;
 static std::unordered_map<u32, u32> latches;

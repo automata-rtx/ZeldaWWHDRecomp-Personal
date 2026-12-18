@@ -1174,6 +1174,15 @@ void interp_tevstr_keep(uint32_t tevstr) {
     // pairs). N = 1 / the tick30 step: never here (g_tick: unchanged). Negative control WWHD_T60_TEVKEEP_NEGCTRL=1.
     static const bool negctrl = getenv("WWHD_T60_TEVKEEP_NEGCTRL") && atoi(getenv("WWHD_T60_TEVKEEP_NEGCTRL"));
     if (!negctrl && wwhd_t60_tick30 && !t60::tick30()) return;
+    // FORK: these enemies set their own light only on the first step.
+    // Restoring its pre-execute bytes on the next picture
+    // alternates the new light with stale lighting even without a hit.
+    if (wwhd_t60_exec_logic && !wwhd_t60_exec_draw && t60::sub_step() && hybrid_on() &&
+        tevstr == wwhd_t60_exec_proc + 0x110) { // fopAc_ac_c::tevStr
+        const uint16_t profile = ld16(wwhd_t60_exec_proc + 0x0E); // base_process_class::mProfName
+        if (profile == 0xBD || profile == 0xBC) return; // Bokoblin, Moblin
+        if (profile == 0xD7 || profile == 0xF7) return; // Keese, Miniblin
+    }
 #endif
     for (const auto& k : g_tev_kept)
         if (k.addr == tevstr) return;

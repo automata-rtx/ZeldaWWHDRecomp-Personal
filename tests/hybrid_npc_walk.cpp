@@ -150,8 +150,21 @@ template<class T> T* Kf1_view(T* p) { return p; }
 struct dNpc_PathRun_c {
     struct Path { Kf1Path* get() { return &path; } } mPath;
     int mIdx = 0, mbDir = 1;
-    bool chkPointPass(Vec*, bool) { return true; }
-    void nextIdxAuto() { ++mIdx; }
+    float plane = -1e6f;
+    int arg = 255, advances = 0;
+    bool chkPointPass(Vec* p, bool forward) { return (p->x > plane) == forward; }
+    int pointArg(int) { return arg; }
+    bool nextIdxAuto() {
+        ++advances;
+        if (!mbDir) {
+            if (--mIdx >= 0) return true;
+            mIdx = path.mClosed ? 2 : 1;
+            return path.mClosed;
+        }
+        if (++mIdx < 3) return true;
+        mIdx = path.mClosed ? 0 : 1;
+        return path.mClosed;
+    }
     void getPoint(Vec* v, int idx) { v->x = float(idx); }
 };
 static short cLib_targetAngleY(Vec*, Vec* point) { return short(point->x * 16); }
@@ -163,7 +176,20 @@ static int dComIfGp_getStartStageLayer() { return 0; }
 static int cLib_calcTimer(int* t) { return --*t; }
 static int rolls;
 static int cLib_getRndValue(int, int) { ++rolls; return 10; }
+struct MnFigureView : Actor { bool mbDisplay = false; } figure;
+static Actor* fopAcM_searchFromName(const char*, int, int) { return &figure; }
+struct NpcDatStruct { float mWalkSpeed = 6, mWalkAnmRate = 1; int mWalkLookAtMaxVel = 1; } mnData;
+static NpcDatStruct* mn_npc_dat(int) { return &mnData; }
+static void dNpc_calc_DisXZ_AngY(Vec*, Vec*, void*, short* yaw) { *yaw = 0; }
 struct Walker : Actor {
+    enum { MOVE_PROC_WAIT = 0, LOOK_MODE_TURN = 1 };
+    int mFigureArg=0, mFigureMsgIdx=0, mbLookFigure=0, mbPlayerAttention=0, mbNearPlayer=0,
+        mHomeYRot=0, mTargetYRot=0, mHeadOnlyFollow=0, mLookMode=0, mLookAtMaxVel=0;
+    struct { int mbTrn=0; } m_jnt;
+    struct Morf { void setPlaySpeed(float) {} } morf, *mpMorf=&morf;
+    bool executeCommon() { return false; }
+    void executeSetMode(int state) { mMoveState=state; speedF=mTargetSpeedF=0; }
+    int getRand(int) { return ++rolls; }
     enum { GP1_WALK = 4, Ob1Walk = 3, KO1_MOVE_WALK = 1, KO1_MOVE_RUN = 2, ACTION_ONGOING = 1,
            BCK_WALK = 1, MOVE_PROC_WALK = 1, TALK3_INIT = 0, NPC_BMCON2 = 2 };
     int mbHomeSet = 1, mbHidden = 0, mbDemo = 0, mbNoMove = 0, mbTalk = 0, mStt = 3,
@@ -364,6 +390,51 @@ static void actorBranches() {
     }
 }
 
+static void mannyStops() {
+    // At x=0 the incoming walk has already passed x=-1. Crossing x=1
+    // during this move instead belongs to the NEXT route decision.
+    for (bool forward : {false,true}) for (bool loop : {false,true}) for (bool passed : {false,true})
+    for (int reason : {0,1,2,3}) {
+        Walker a;
+        path.mClosed = loop;
+        a.mPathRun.mbDir = forward;
+        a.mPathRun.mIdx = forward ? 2 : 0;
+        a.mPathRun.plane = passed == forward ? -1 : 1;
+        a.mPathRun.arg = reason == 1 || reason == 2 ? 7 : 255;
+        figure.mbDisplay = reason == 1;
+        a.speedF = 6;
+        a.mStts.m_cc_move.z = 2;
+        const bool stop = passed && (!loop || reason == 1);
+        const int before = rolls;
+        step(true);
+        a.mn_execMid();
+        assert(a.current.pos.x == (stop ? 0 : 3) && a.current.pos.z == 1);
+        assert(a.speedF == (stop ? 0 : 6) && a.corrections == 1);
+        assert(a.mPathRun.mIdx == (forward ? 2 : 0) && !a.mPathRun.advances && rolls == before);
+        step(false);
+        a.old = a.current;
+        a.mbNearPlayer = reason == 3; // genuine intervening stop
+        a.mnClose();
+        assert(a.current.pos.x == (stop ? 0 : reason == 3 ? 3 : 6));
+        assert(a.speedF == (stop || reason == 3 ? 0 : 6) && a.current.pos.z == 2);
+        assert(a.mPathRun.advances == passed && a.corrections == 2);
+        // Attention returns before the ordinary end-of-route reversal.
+        assert(a.mPathRun.mbDir == (forward ^ (passed && !loop && reason != 3)));
+        assert(rolls == before + int(passed && reason == 1));
+    }
+    // executeSetMode reset the prior command on entry to the walk.
+    Walker entry;
+    entry.speedF = entry.mTargetSpeedF = 0;
+    entry.mPathRun.plane = 1;
+    step(true);
+    entry.mn_execMid();
+    assert(entry.current.pos.x == .375f*.3f && entry.speedF == .15f);
+    step(false);
+    entry.old = entry.current;
+    entry.mnClose();
+    assert(entry.current.pos.x == .3f && entry.speedF == .3f);
+    path.mClosed = 1;
+}
 static void otherModes() {
     for (unsigned n : {1u, 2u, 4u}) {
         mode = 0;
@@ -372,7 +443,7 @@ static void otherModes() {
         for (unsigned k = 1; k < n; ++k) {
             step(true);
             wwhd_t60_dt = 1.f/n;
-            a.ko1_bMid(); a.btsw2Mid(); a.kf1Mid();
+            a.ko1_bMid(); a.btsw2Mid(); a.kf1Mid(); a.mn_execMid();
             assert(!a.moves && !a.corrections);
         }
         step(false);
@@ -454,6 +525,7 @@ static void interruptions() {
 int main() {
     npcRoutes();
     actorBranches();
+    mannyStops();
     otherModes();
     interruptions();
     constexpr double interval = 1 / hybridReference::designHz;

@@ -31,6 +31,7 @@ static cCcD_Obj* collider(unsigned pos,unsigned status,unsigned actor,unsigned i
 }
 #undef assert
 #define assert(q) CHECK(q)
+extern "C" { unsigned wwhd_fork_hit_stop_steps=0; }
 #include "hybrid_collision_dispatch.h"
 void cCcSState::CalcArea(){divide=true;}
 void cCcSState::ChkCo(){}

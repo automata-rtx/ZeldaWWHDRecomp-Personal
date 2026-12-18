@@ -1,15 +1,17 @@
 # Offline guest layouts, extracted actor functions and simulated engine services.
-param([string]$Compiler='F:/DevelopmentProjects/wwhd-toolchain/llvm-mingw-20260922-ucrt-x86_64/bin/clang++.exe')
+param([string]$Compiler='F:/DevelopmentProjects/wwhd-toolchain/llvm-mingw-20260922-ucrt-x86_64/bin/clang++.exe',
+      [string]$Python)
 $ErrorActionPreference='Stop'
 $src=Join-Path $PSScriptRoot '../decomp/wwhd_src'
 $out=Join-Path $PSScriptRoot "../build/hybrid-water-$PID"
 New-Item -ItemType Directory -Force $out | Out-Null
 $flags=@('-std=c++20','-DGABI_GAME_BUILD=1','-DGABI_T60=1','-isystem',"$src/include",'-isystem',"$src/../tools/verify/include",'-isystem',"$src/../../runtime/include")
 $units=@{}
-foreach ($unit in 'obj_tide','ship','ship_exec') {
+foreach ($unit in 'obj_tide','ship','ship_exec','player_main_02') {
     $code=Get-Content -Raw "$src/d/actor/d_a_$unit.cpp"
     $units[$unit]=$code
     # Stand in for data declarations rewritten by autoglue.
+    $code=$code -replace '(?m)^static (player02::TexAnmTableEntry|BokoByteTable) ([^=]+) = \{[^;]*\};','static $1 $2;'
     $code=$code -replace '(?ms)^static (daObjTide::Attr_c|TideModeEntry) (\w+\[\d\]) = \{.*?^\};','static $1 $2;'
     $code=$code -replace '(?m)^static (cXyz|GXColor) (\w+) = \{[^;]*\};','static $1 $2;'
     $code=$code -creplace '(?m)^static u32 (\w+[Gg]uard);','static be<u32> $1;'
@@ -31,6 +33,8 @@ function Export-WaterBody($unit,$name) {
 & {
     Export-WaterSource ease '^#define T60_SMOOTH\(.*?(?=^#define T60_SMOOTH2)'
     Export-WaterBody ease cLib_addCalc
+    Export-WaterSource ease '^#define T60_STEP\(.*?^\}'
+    Export-WaterBody ease cLib_chaseF
     Export-WaterSource arc '^struct T60ArcRecord .*?^T60ArcRecord t60Arc;'
     foreach ($fn in 'calcSpeed','posMoveRegister','posMoveFRegister') { Export-WaterBody arc "fopAcM_$fn" }
 } | Set-Content "$out/motion.inc"
@@ -38,16 +42,31 @@ function Export-WaterBody($unit,$name) {
     foreach ($fn in 'getMaxWaterY','setWaveAngle','getWaterY') { Export-WaterBody ship "daShip_c::$fn" }
     Export-WaterBody ship ship60_setYPosStep
     Export-WaterBody ship daShip_c::setYPos
-    'struct Hull : daShip_c { void move(); void timers() {'
+    Export-WaterSource ship_exec '^#if defined\(GABI_GAME_BUILD\) && GABI_T60\s+// Frame flags.*?^#endif'
+    'struct Hull : daShip_c { void move(); void orbit(); void timers() {'
     Export-WaterSource ship_exec '^    if \(ship60_first\(\)\) \{\s+offStateFlg\(daSFLG_JUMP_e.*?^    const bool waterStep = .*?mLandTimer--;\s+\}'
-    '} void contact() {'
+    '} bool skipped() {'
+    Export-WaterSource ship_exec '^    if \(fork60::mode\(\) == 1 && !dComIfGp_getLinkPlayer\(\)\) \{.*?^    \}'
+    'return false; } void contact() {'
     Export-WaterSource ship_exec '^    const bool waterStep = [^;]*;'
-    Export-WaterSource ship_exec '^    const bool airborne = waterStep.*?shipWaterTimer.reset\(this\);'
+    Export-WaterSource ship_exec '^    const bool airborne = waterStep.*?shipPublishRide\(this\);\s+#endif'
     '} bool impact() { const float param_1=mWaterY;'
     Export-WaterSource ship '^    if \(!checkStateFlg\(daSFLG_FLY_e\) \|\| param_1 > current.pos.y\) \{\s+if \(std::fabs\(\(f32\)mFwdVel\).*?\{'
     Export-WaterSource ship '^            if \(checkStateFlg\(daSFLG_FLY_e \| daSFLG_LAND_e\).*?\{'
     'return true; } } } return false; } };'
 } | Set-Content "$out/hull.inc"
+& {
+    Export-WaterSource ship_exec '^struct Ship60Orbit \{.*?(?=^static inline cXyz\* ship_exec_staticVec)'
+    Export-WaterBody ship daShip_c::setWhirlActor
+    'void Hull::orbit() { const float prev_speedF=speedF;'
+    Export-WaterSource ship_exec '^            const bool splitWhirl = .*?(?=^            s16 d = )'
+    'if (checkStateFlg(daSFLG_FLY_e)) {'
+    Export-WaterSource ship_exec '^            \} else if \(\(mTornadoActor \|\| mWhirlActor\) && .*?(?=^            \} else \{\s+/\* true60 \(frame form\): the frame-start wave pitch)'
+    '} }'
+} | Set-Content "$out/orbit.inc"
+& {
+    Export-WaterSource player_main_02 '^    const u32 rideFlags = .*?(?=^    if \(LK_underIdx\(\) == player02::dRes_INDEX_LKANM_BCK_SHIP_JUMP2_e)'
+} | Set-Content "$out/rider.inc"
 & {
     # Hybrid's tiller uses the native integer chase under Ship60Dt1.
     'static s16 turnChase(be<s16>* pValue,s32 target,s32 scale,s32 maxStep,s32 minStep) { CHECK(t60::dt()==1);'
@@ -74,7 +93,25 @@ function Export-WaterBody($unit,$name) {
     }
 } | Set-Content "$out/tide.inc"
 Export-WaterBody anim J3DFrameCtrl::update | Set-Content "$out/animation.inc"
-& $Compiler @flags -static -O2 -Wall -Werror -ffp-contract=off "-I$out" "$PSScriptRoot/hybrid_water.cpp" -o "$out/water.exe"
-if ($LASTEXITCODE) { throw 'Water fixture compilation failed' }
+# Link the real ship publisher and Link reader as separate units. With
+# -Python, apply the Windows decomp build's hidden-symbol isolation too.
+if ($Python) {
+    $llvm=(Get-ChildItem (Split-Path $Compiler) -Filter 'libLLVM-*.dll' | Select-Object -First 1).FullName
+    if (!$llvm) { throw 'Missing libLLVM for water unit localization' }
+}
+foreach ($unit in 'ship','rider') {
+    $options=@('-c','-O2','-Wall','-Werror','-ffp-contract=off','-fvisibility=hidden','-fvisibility-inlines-hidden',"-I$out")
+    if ($unit -eq 'rider') { $options+='-DWATER_RIDER' }
+    $object="$out/$unit.o"
+    if ($Python) { $options+='-flto=thin'; $object="$out/$unit.bc" }
+    & $Compiler @flags @options "$PSScriptRoot/hybrid_water.cpp" -o $object
+    if ($LASTEXITCODE) { throw "Water $unit compilation failed" }
+    if ($Python) {
+        & $Python -B "$PSScriptRoot/../tools/decomp_build/unit_ir.py" "$out/$unit.o" --libllvm $llvm --cc $Compiler --native $object
+        if ($LASTEXITCODE) { throw "Water $unit localization failed" }
+    }
+}
+& $Compiler -static "$out/ship.o" "$out/rider.o" -o "$out/water.exe"
+if ($LASTEXITCODE) { throw 'Water fixture link failed' }
 & "$out/water.exe"
 if ($LASTEXITCODE) { throw 'Water regression' }

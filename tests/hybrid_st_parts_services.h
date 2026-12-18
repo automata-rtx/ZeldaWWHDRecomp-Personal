@@ -46,6 +46,7 @@ void cc_assert(const char*,u32,const char*) { CHECK(false); }
 #include "SSystem/SComponent/c_cc_s.h"
 #include "d/fork_beam_server.h"
 #include "d/fork_projectile_server.h"
+#include "d/fork_boss_contact.h"
 #include "d/fork_enemy_server.h"
 extern "C" int wwhd_t60_held(unsigned) { return 0; }
 static constexpr unsigned sword=hero+0x7b1c, cylinder=hero+0x78bc;
@@ -101,6 +102,10 @@ template<class R,class... Args> static R service(u32 code,Args... args) {
     } else if constexpr(sizeof...(Args)==12) {
         auto* tg=gabi::at<dCcD_GObjInf>(gabi::ea(std::get<4>(values)));
         tg->mGObjTg.mApid=std::get<3>(values)->mStts->m_apid;
+        // SetAtTgGObjInf copies the impact vector during delivery, before
+        // Sweep::deliver restores the attack object's original vector.
+        auto* at=gabi::at<dCcD_GObjInf>(gabi::ea(std::get<5>(values)));
+        if (std::get<1>(values)) tg->mGObjTg.mRVec.copy(at->mGObjAt.mVec);
     } else if constexpr(!std::is_void_v<R>) return 0;
 }
 #define call_ptr service

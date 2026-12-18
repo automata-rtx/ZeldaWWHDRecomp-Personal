@@ -11,7 +11,7 @@ struct Group {
     const char* id;
     unsigned checks, failures;
 };
-inline Group groups[16]{};
+inline Group groups[32]{};
 inline bool overflow = false;
 }
 
@@ -33,6 +33,8 @@ inline void hybridCheck(const char* id, bool ok, const char* fmt, ...) {
         }
         return;
     }
+    if (!hybrid_checks::overflow)
+        std::fprintf(stderr, "HYBRID_CHECK group capacity exceeded at %s\n", id);
     hybrid_checks::overflow = true;
 }
 

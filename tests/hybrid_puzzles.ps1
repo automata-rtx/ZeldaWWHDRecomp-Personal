@@ -6,10 +6,11 @@ try {
     $out = 'build/hybrid-puzzles'
     New-Item -ItemType Directory -Path $out -Force | Out-Null
     function Export-PuzzleFunctions([string]$actor, [string[]]$names) {
-        $file = "decomp/wwhd_src/d/actor/d_a_$actor.cpp"
+        $file = if ($actor -eq 'event') { 'decomp/wwhd_src/d/d_event.cpp' } else { "decomp/wwhd_src/d/actor/d_a_$actor.cpp" }
+        if ($actor -eq 'lib') { $file = 'decomp/wwhd_src/SSystem/SComponent/c_lib.cpp' }
         $source = Get-Content $file -Raw
         foreach ($name in $names) {
-            $pattern = "(?m)^(?:static )?\w+ $name\([^\r\n;]*\) \{(?:[^\r\n]*\}|[\s\S]*?^\})"
+            $pattern = "(?m)^(?:static )?\w+ $name\([^;{}]*?\) \{(?:[^\r\n]*\}|[\s\S]*?^\})"
             $found = [regex]::Matches($source, $pattern)
             if ($found.Count -ne 1) { throw "Cannot isolate $name in $file" }
             $found[0].Value
@@ -25,14 +26,44 @@ try {
         'namespace TagEvent {'
         Export-PuzzleFunctions tag_event 'order','selectMjEvent','huntRange'
         '}'
-        Export-PuzzleFunctions tag_event 'daTag_Event_c::huntBlocked','daTag_Event_c::actionHunt',
+        Export-PuzzleFunctions tag_event 'daTag_Event_c::getSwbit','daTag_Event_c::getEventNo',
+            'daTag_Event_c::huntBlocked','daTag_Event_c::actionHunt','daTag_Event_c::actionSpeReady',
             'daTag_Event_c::actionSpeHunt','daTag_Event_c::actionMjHunt','daTag_Event_c::actionReady',
-            'daTag_Event_c::actionHunt2','daTag_Event_Execute'
+            'daTag_Event_c::actionHunt2','daTag_Event_c::actionMjReady','daTag_Event_Execute'
     } | Set-Content "$out/puzzles.inc" -Encoding UTF8
+    & {
+        Get-Content 'decomp/wwhd_src/include/d/d_event_order_t60.h' | Where-Object { $_ -notmatch '^#(include|pragma)' }
+        Export-PuzzleFunctions event 'EventControl::order','EventControl::beforeFlagProc','EventControl::demoCheck',
+            'EventControl::checkStart','EventControl::checkChange','EventControl::check'
+        Export-PuzzleFunctions obj_magmarock 'daObjMagmarock_ride_call_back','daObjMagmarock::Act_c::stay_proc_init',
+            'daObjMagmarock::Act_c::stay_proc','daObjMagmarock::Act_c::quake_proc_init'
+        $lib = Get-Content 'decomp/wwhd_src/SSystem/SComponent/c_lib.cpp' -Raw
+        $rates = [regex]::Match($lib, '(?ms)^#define T60_SMOOTH\(.*?^static inline f32 t60ArriveSlack.*?^\}')
+        if (!$rates.Success) { throw 'Missing cLib step helpers' }
+        $rates.Value
+        Export-PuzzleFunctions lib 'vectorLengthHD','flattenXZHD','cLib_addCalc','cLib_addCalcPosXZ','cLib_chasePosXZ'
+        Export-PuzzleFunctions obj_trap 'floats','lengthXZ','daObjTrap_c::_delete','daObjTrap_c::init_mtx',
+            'daObjTrap_c::set_co_pos','daObjTrap_c::circle_search','daObjTrap_c::set_move_info',
+            'daObjTrap_c::check_arrival','daObjTrap_c::check_wall','daObjTrap_c::check_block_target_pos',
+            'daObjTrap_c::check_block','daObjTrap_c::set_vib_mode','daObjTrap_c::vibrate','daObjTrap_c::bound',
+            'daObjTrap_c::set_shine','daObjTrap_c::shine_move','impactSound','trapTravel','trapRecoil',
+            'trapPhysical','trapGeometry','daObjTrap_c::_execute'
+    } | Set-Content "$out/contacts.inc" -Encoding UTF8
+    # The game source rewriter supplies big-endian storage for these two mapped guards.
+    $trap = Get-Content decomp/wwhd_src/d/actor/d_a_obj_trap.cpp -Raw
+    $trap -creplace '(?m)^static u32 (sWallGuard|sBlockGuard);','static be<u32> $1;' |
+        Set-Content "$out/trap.cpp" -Encoding utf8
+    & $Compiler -std=c++20 -DGABI_GAME_BUILD=1 -DGABI_T60=1 -ffp-contract=off -isystem decomp/wwhd_src/include `
+        -isystem decomp/tools/verify/include -isystem runtime/include -fsyntax-only "$out/trap.cpp"
+    if ($LASTEXITCODE) { throw 'Blade trap production syntax check failed' }
     & $Compiler -static -std=c++20 -ffp-contract=off -Wall -Wextra -Werror "-I$out" -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_puzzles.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Puzzle compilation failed' }
-    & "./$out/check.exe"
-    if ($LASTEXITCODE) { throw 'Puzzle checks failed' }
+    $failed = @()
+    foreach ($case in 'actors','queue','slab','trap') {
+        & "./$out/check.exe" $case
+        if ($LASTEXITCODE) { $failed += $case }
+    }
+    if ($failed) { throw "Puzzle checks failed in $failed" }
 } finally {
     Pop-Location
 }

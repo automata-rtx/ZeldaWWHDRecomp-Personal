@@ -29,6 +29,18 @@ scene, _, _ = glue.transform("wwhd_src/d/d_s_play_8.cpp")
     $scene = Get-Content "$out/scene.cpp" -Raw
     Export-AudioBlock $scene '^    const bool simulate = .*?(?=^    if \(simulate &&)' |
         Set-Content "$out/collision.inc" -Encoding utf8
+    $request = Get-Content "$src/f_op/f_op_scene_req.cpp" -Raw
+    $manager = Get-Content "$src/f_op/f_op_scene_mng.cpp" -Raw
+    & {
+        Export-AudioBlock $request '^u32 fopScnRq_Request\(.*?^\}'
+        Export-AudioBlock $manager '^BOOL fopScnM_ChangeReq\(.*?^\}'
+        Export-AudioBlock $scene '^static inline s32 wipe\(.*?^\}'
+        Export-AudioBlock $scene '^static inline void set_scene_name\(.*?^\}'
+        Export-AudioBlock $scene '^static void change_stage\(.*?^\}'
+        'static void drawStage(scene_class* i_this) { const bool simulate = fork60::step();'
+        Export-AudioBlock $scene '^    if \(simulate &&.*?^        change_stage\(i_this\);'
+        '}'
+    } | Set-Content "$out/stage.inc" -Encoding utf8
     $item = Get-Content "$src/d/actor/d_a_item.cpp" -Raw
     & {
         [regex]::Matches($item, '(?ms)^enum \{.*?\};') | ForEach-Object { $_.Value }
@@ -46,6 +58,10 @@ scene, _, _ = glue.transform("wwhd_src/d/d_s_play_8.cpp")
     $flags = @('-std=c++20','-O2','-UNDEBUG','-ffp-contract=off','-fvisibility=hidden','-fvisibility-inlines-hidden',
                '-DWWHD_DECOMP=1','-DGABI_GAME_BUILD=1','-DGABI_T60=1','-Wno-invalid-offsetof',
                "-I$out",'-Iruntime/src','-Iruntime/include','-isystem',"$src/include",'-isystem','decomp/tools/verify/include')
+    & $Compiler @flags -static tests/hybrid_stage_change.cpp -o "$out/stage.exe"
+    if ($LASTEXITCODE) { throw 'Stage change compilation failed' }
+    & "./$out/stage.exe"
+    if ($LASTEXITCODE) { throw 'Stage change checks failed' }
     & $Compiler @flags -static runtime/src/t60/t60.cpp runtime/src/t60/t60_audio.cpp tests/hybrid_pickup_audio.cpp `
         -x c++ tests/hybrid_pickup_audio.h -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Pickup audio compile or link failed' }

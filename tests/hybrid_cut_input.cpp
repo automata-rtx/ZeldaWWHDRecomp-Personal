@@ -6,6 +6,7 @@
 #include "d/actor/d_a_player_main_08.h"
 #include "d/actor/d_a_player_cut_hybrid.h"
 #include "d/actor/d_a_player_terrain_hybrid.h"
+#include "d/actor/d_a_player_swim_hybrid.h"
 #include "d/actor/d_a_player_athold_t60.h"
 #include "d/actor/d_a_player_t60.h"
 #include "j3d_animation_t60.h"
@@ -24,6 +25,10 @@ float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 u32 wwhd_fork_hit_stop_steps;
 int wwhd_t60_scene_first = 1;
+int wwhd_t60_world60;
+static unsigned renewals;
+extern "C" int wwhd_t60_held(unsigned id){ return id==2; }
+extern "C" void wwhd_t60_hold30_request(unsigned id){ if(id!=2) std::abort(); ++renewals; }
 static unsigned mode = 1;
 static std::unordered_map<u32,u32> latches;
 extern "C" void ppc_trap(Cpu*,u32) { std::abort(); }
@@ -139,7 +144,13 @@ void LinkMotionApi::addVector(cXyz* a,cXyz* b,cXyz* out) {
     out->z = a->z + b->z; // straight ahead on level ground
 }
 #define PORT_LINK_MOVE(v) (v)
+// The held-input branch also dispatches swimming. No cut case may enter it.
+#define dComIfGp_getShipActor() (std::abort(), static_cast<fopAc_ac_c*>(nullptr))
+extern "C" hybridLink::Swim* hybridLink::wwhd_fork_swim() { std::abort(); }
+BOOL daPy_lk_c::checkNextModeSwim() { std::abort(); }
+void daPy_lk_c::setSpeedAndAngleSwim() { std::abort(); }
 #include "cut.inc"
+#undef dComIfGp_getShipActor
 
 static void dispatch() {
     ++bodies;
@@ -375,7 +386,7 @@ static void boundary(int phase) {
     }
 }
 
-static void thrustThaw(int entry, int request, int duration) {
+static void thrustThaw(int entry, int request, int duration, bool live) {
     begin(entry,cuts[1]);
     p->procCutF_init(0);
     const unsigned start = fork60::hit_clock::stamp();
@@ -384,8 +395,9 @@ static void thrustThaw(int entry, int request, int duration) {
     double distance = 0;
     float speed = 0;
     // Count gameplay in half ticks from init. A pause request in either
-    // half leaves the contact frame intact. The next scene returns early,
-    // withholding world60 for the following frame, including the thaw.
+    // half leaves the contact frame intact. Also inject loss of the scene
+    // reservation to retain coverage for a single full-step handoff.
+    SceneState scene{live ? dScnPly::MODE_GAME : 0};
     for (int frame=0; frame<9+duration; ++frame) {
         const int n = world ? 2 : 1;
         for (int k=frame ? 1 : entry+1; k<=n; ++k) {
@@ -397,12 +409,15 @@ static void thrustThaw(int entry, int request, int duration) {
             wwhd_t60_dt=1;
             if (t60_frame_work_step()) {
                 gabi::store<u32>(0x101ff558,t60_step_counter());
-                world = calcPauseTimer()==0;
+                wwhd_t60_world60=0;
+                reserveSteps(&scene);
+                hybridCheck("scene-clock",wwhd_t60_world60==int(live),"live=%d",live);
+                world = calcPauseTimer()==0 || wwhd_t60_world60;
             }
             t60_set_dt(t60_step_dt());
             const bool paused = t60_frame_isPause([] { return int(l_timers.pauseTimer); });
             const bool stop = frame>=3 && frame<3+duration;
-            hybridCheck("thrust-thaw",paused==stop && n==(frame>=4 && frame<=3+duration ? 1 : 2),
+            hybridCheck("thrust-thaw",paused==stop && n==(!live && frame>=4 && frame<=3+duration ? 1 : 2),
                         "entry=%d request=%d stop=%d frame=%d k=%d paused=%d steps=%d",
                         entry,request,duration,frame,k,paused,n);
             if (paused) ++frozen;
@@ -415,7 +430,7 @@ static void thrustThaw(int entry, int request, int duration) {
                 // Original forward kick at 5.2 (lookahead crosses 6), then
                 // one capped decay BEFORE each full tick of travel. A full
                 // play straddling an impulse owes one share of each speed.
-                for (int i=0; i<(duration && frame==3+duration ? 2 : 1); ++i) {
+                for (int i=0; i<(!live && duration && frame==3+duration ? 2 : 1); ++i) {
                     if (!elapsed) speed=8;
                     if (!(elapsed++ & 1))
                         speed=std::max(0.f,speed-std::clamp(speed*.7f,.5f,.95f));
@@ -439,7 +454,7 @@ static void thrustThaw(int entry, int request, int duration) {
             finishPhysicalStep();
         }
     }
-    hybridCheck("thrust-thaw",full==int(duration!=0) && frozen==(duration ? duration+1 : 0) &&
+    hybridCheck("thrust-thaw",full==int(!live && duration!=0) && frozen==(live ? duration*2 : duration ? duration+1 : 0) &&
                 fork60::hit_clock::stamp()-start==unsigned(physical-frozen) && bodies==physical-frozen-1,
                 "entry=%d request=%d stop=%d full=%d frozen=%d bodies=%d",entry,request,duration,full,frozen,bodies);
 }
@@ -459,9 +474,27 @@ int main(int argc,char** argv) {
         chain(phase);
         boundary(phase);
     }
+    mode=1;
+    l_timers.pauseTimer=0;
+    for (int k : {1,2}) {
+        wwhd_t60_steps=2;
+        wwhd_t60_stepk=k;
+        wwhd_t60_tick30=k==2;
+        const auto start=fork60::hit_clock::stamp();
+        for (int gate : {1,2,3,0}) {
+            menu=gate&1;
+            overlay=gate&2;
+            // Multiple paused actors still freeze just one step.
+            renewals=0;
+            for(unsigned a=1;a<=4;++a) require(actorPause(a)==bool(gate),"actor pause",__LINE__);
+            require(renewals==unsigned(gate && k==2),"frozen rider",__LINE__);
+            finishPhysicalStep();
+            require(fork60::hit_clock::stamp()==start+unsigned(!gate),"clock",__LINE__);
+        }
+    }
     std::printf("Hybrid cut input. Max frame error %.9g, travel error %.9g\n",
                 maxFrameError,maxTravelError);
     for (int entry : {0,1}) for (int request : {1,2}) for (int duration : {0,1,4})
-        thrustThaw(entry,request,duration);
+        for (bool live : {false,true}) thrustThaw(entry,request,duration,live);
     return hybridResults();
 }

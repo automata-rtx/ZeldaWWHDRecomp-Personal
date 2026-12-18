@@ -10,7 +10,8 @@
 #define assert(ok) do { if (!(ok)) { std::fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#ok); std::exit(1); } } while (0)
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
 void ppc_trap(Cpu*, uint32_t) { std::abort(); }
-extern "C" unsigned wwhd_fork_hybrid() { return 1; }
+static unsigned fixtureMode=1;
+extern "C" unsigned wwhd_fork_hybrid() { return fixtureMode; }
 extern "C" int wwhd_t60_held(unsigned) { return 0; }
 unsigned wwhd_t60_steps = 2, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_step_counter;
 float wwhd_t60_dt = .5f;
@@ -34,6 +35,7 @@ static cCcD_Obj* collider(unsigned pos, unsigned status, unsigned actor, unsigne
     c->mStts->__vtbl = gabi::at<CcStatusVtable>(0x600);
     return c;
 }
+extern "C" { unsigned wwhd_fork_hit_stop_steps=0; }
 #include "hybrid_collision_dispatch.h"
 
 int main() {
@@ -117,6 +119,28 @@ int main() {
         run(i==0 ? 12 : 4,{shot});
         // No retroactive hit at 4. A rejected attack can still reach 12.
         assert(deliveries==unsigned(i==0));
+    }
+    // Real native Move immediately before the rate changes. Preserve both
+    // identities even when the second attack overwrites the first hit slot.
+    for (unsigned n : {1u,2u,4u}) for (bool reverse : {true,false})
+    for (int control : {0,1,2,3}) {
+        fixtureMode=n==1;
+        wwhd_t60_steps=n;
+        wwhd_t60_dt=1.f/n;
+        tick(true);
+        if (control!=1) mark(item,12);
+        reject=control==2;
+        if (control==3) shot->mObjAt.mSPrm |= cCcD_AtSPrm_NoTgHitInfSet_e;
+        if (reverse) run(12,{shot,sword}); else run(12,{sword,shot});
+        shot->mObjAt.mSPrm=3;
+        fixtureMode=1;
+        wwhd_t60_steps=2;
+        wwhd_t60_dt=.5f;
+        tick(false);
+        assert(registered(item,12,t60_step_counter()-1)==(control!=1));
+        assert(pending(item,Sword)==(control==0 || control==3));
+        assert(pending(item,Boomerang)==(control==0));
+        if (!control) assert(matches(item,Sword,link,11) && matches(item,Boomerang,boomActor,13));
     }
     std::puts("Hybrid pickup collision dispatch passed");
 }

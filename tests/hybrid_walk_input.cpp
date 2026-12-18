@@ -7,10 +7,14 @@
 #include "d/actor/d_a_player_movecos_t60.h"
 #include "d/actor/d_a_player_terrain_hybrid.h"
 #include "d/actor/d_a_player_walk_hybrid.h"
+#include "d/actor/d_a_player_swim_hybrid.h"
 #ifndef WALK_DRIVER
 #include "d/actor/d_a_player_main_02.h"
 #include "d/actor/d_a_player_main_04_item.h"
 #include "d/actor/d_a_player_main_05.h"
+#include "d/actor/d_a_player_main_07.h"
+#include "d/actor/d_a_player_swimupturn_t60.h"
+#include "d/actor/d_a_player_swimbob_t60.h"
 #include "d/actor/d_a_player_stepdown_t60.h"
 #include "d/actor/d_a_player_moveinit_t60.h"
 #include "d/actor/d_a_player_atnentry_t60.h"
@@ -18,6 +22,7 @@
 #include "d/actor/d_a_player_bghit_t60.h"
 #include "d/actor/d_a_player_cut_hybrid.h"
 #include "hybrid_checks.h"
+#include "d/d_s_play_t60.h"
 #include "hybrid_reference.h"
 #include <unordered_map>
 #endif
@@ -75,6 +80,8 @@ void runBody(daPy_lk_c* p,bool feet) {
 #else
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
+u32 wwhd_fork_hit_stop_steps;
+int wwhd_t60_scene_first = 1;
 static unsigned mode = 1;
 EXPORT unsigned wwhd_fork_hybrid() { return mode; }
 static std::unordered_map<u32,u32> latches;
@@ -87,6 +94,9 @@ static double toe;
 BOOL daPy_lk_c::checkHeavyStateOn() { return false; }
 u32 daPy_lk_c::getSlidePolygon() { return 0; }
 #define PORT_LINK_MOVE(p) (p)
+#define lkT60_swimChaseFrame(fc) ((fc)->mFrame)
+#define lk_cosOfRad(x) std::cos(x)
+f64 LinkMotionApi::swimTimerRateWide(daPy_lk_c*) { return 0; }
 #endif
 #include "walk.inc"
 
@@ -244,6 +254,8 @@ __attribute__((visibility("default"))) int main(int argc,char** argv) {
     assert(VirtualAlloc(p,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==p);
     void* counters = gabi::at<u8>(0x101f0000);
     assert(VirtualAlloc(counters,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==counters);
+    void* timers = gabi::at<u8>(0x101e0000);
+    assert(VirtualAlloc(timers,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==timers);
     start(0);
     step(0,1,0);
     check(p->current.pos.z,1.3125,0,"entry");
@@ -261,6 +273,7 @@ __attribute__((visibility("default"))) int main(int argc,char** argv) {
     std::printf("Walk max error %.9g\n",worst);
     mode=1;
     hopChecks();
+    swimChecks();
     if (walkFailed) {
         hybridResults();
         return 1;

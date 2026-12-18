@@ -55,6 +55,9 @@ struct Line : cBgS_PolyInfo { struct { cXyz start,mEnd; } mLin; };
 struct cM3dGPla { cXyz mNormal{0,0,-1}; } plane;
 struct {
     float wall=1e9f, water=-1e9f;
+    float bank=-1e9f, farBank=1e9f;
+    int ice{};
+    cXyz icePos;
     int lines{},sounds{},particles{},reg{},mass{},splashes{},deletes{},blur{},reflect{},aim{},roll{},catches{},stone{};
     int soundId{},particleId{},writes{};
     cXyz particlePos,ripplePos;
@@ -99,6 +102,9 @@ void mDoMtx_ZXYrotM(Matrix*,int,int,int){}
 void J3DModel_setBaseTRMtx(void*,Matrix*){}
 void PSMTXCopy(Matrix*,Matrix*){}
 #include "d/actor/d_a_arrow_t60.h"
+#include "d/fork_hit_clock.h"
+u32 wwhd_fork_hit_stop_steps;
+constexpr u32 fopAcStts_NOPAUSE_e=0x20000;
 #include "d/actor/d_a_boomerang_t60.h"
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
@@ -137,12 +143,18 @@ void cM3d_CalcVecZAngle(void*,csXyz*){}
 enum : u32 { A_procMove=1,A_procStop_BG,A_procReturn,A_procWater,A_procStop_Actor };
 struct ArrowWords { u32 x,y,z; };
 struct ArrowCapsuleGeometry { cXyz mStart,mEnd; };
-struct dCcD_GObjAt { cXyz mHitPos,mVec; int mRPrm{}; };
+struct dCcD_GObjAt {
+    cXyz mHitPos,mVec;
+    int mRPrm{};
+    s8 mEffCounter{};
+    u8 pad[7]{}; // keep host tail padding out of the guest capsule offset
+};
 template<class T> struct Ref { T* ptr{}; T* get() const {return ptr;} };
 struct Status { Ref<void> mp_actor; unsigned m_apid; };
 struct dCcD_GObjInf {
     Ref<Status> mStts;
     struct { unsigned mType{}; } mObjAt;
+    struct { unsigned mSPrm{},mRPrm{}; } mObjTg;
     dCcD_GObjAt mGObjAt;
     struct { unsigned mSPrm{},mRPrm{}; } mGObjTg;
 };
@@ -165,6 +177,11 @@ struct daArrow_c {
         ArrowCapsuleGeometry mCps[1];
         bool hit{};
         bool ChkAtHit(){return hit;}
+        void ClrAtHit(){
+            hit=false;
+            mGObjAt.mRPrm&=~1;
+            if (mGObjAt.mEffCounter>0) --mGObjAt.mEffCounter;
+        }
     } mAtCps;
     Place old;
     cXyz speed{0,0,200},mImpactPos,mHitJointOffset,mAtHitPos;
@@ -212,7 +229,11 @@ u32 fopAcM_GetID(fopAc_ac_c* a){return a->id;}
 u32 fopAcM_GetID(daArrow_c* a){return a->mBsPcId;}
 bool fopAcM_SearchByID(u32 id){return id==player.id;}
 template<class... T> void fopAcM_create(T...){assert(false);}
-template<class... T> void fopAcM_createChild(T...){assert(false);}
+void fopAcM_createChild(int type,u32 parent,int kind,cXyz* p,int,csXyz*,void*,int,int){
+    assert(type==0x1d9 && parent==arrow.mBsPcId && kind==daArrow_c::TYPE_ICE);
+    ++world.ice;
+    world.icePos=*p;
+}
 int fpcM_GetName(void*){return 0xA8;}
 fopAc_ac_c* ArrowAtHitActor(void*){return hitOwner;}
 int ArrowSearchJointHit(u32 joint,cXyz* point,csXyz*,cXyz* offset,csXyz*){
@@ -230,9 +251,13 @@ u32 self(cXyz* p){
     return ea(&temporary);
 }
 u32 self(void* p){return ea(p);}
-BOOL fopAcM_getWaterY(const cXyz*,float* y){*y=world.water;return world.water!=-1e9f;}
+BOOL fopAcM_getWaterY(const cXyz* p,float* y){
+    *y=world.water;
+    return world.water!=-1e9f && p->z>=world.bank && p->z<=world.farBank;
+}
 template<class T> int waterEffect(T* a,int wet){
-    bool now=a->current.pos.y<=world.water;
+    float level;
+    bool now=fopAcM_getWaterY(&a->current.pos,&level) && a->current.pos.y<=level;
     if (now!=wet) {++world.splashes;world.ripplePos=a->current.pos;}
     return now;
 }
@@ -784,6 +809,9 @@ int main(){
     }
     arrowWater();
     arrowWaterWalls();
+    narrowWater();
+    shieldRebounds();
+    pausedArrows();
     jointBeforeStone();
     return hybridResults();
 }

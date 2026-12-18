@@ -71,9 +71,15 @@ uint32_t g_drawing = 0;
 struct Exec { double time; uint64_t pass; uint32_t id; bool tracked = false; };
 // FORK: checkedView writes only after a settled automatic engine succeeds.
 // Read the stamp here, before the game advances its step counter.
+const uint32_t kPlayInfo = GD(0x1046F0B0);  // g_dComIfG_gameInfo.play (mods/hud_gate.cpp)
+const uint32_t kPlayerPtr = GI(0x5B34);  // play + GI(0x5B34): the player actor (interp.cpp passlog)
 static bool tracked_view(uint32_t proc) {
-    return fork::hybrid::active() && fork::hybrid::step() && wwhd_t60_steps == 2 && !wwhd_t60_tick30 &&
-           ld16(proc + kProfName) == 0x1DC &&
+    if (!fork::hybrid::active() || !fork::hybrid::step() || wwhd_t60_steps != 2 ||
+        wwhd_t60_tick30 || ld16(proc + kProfName) != 0x1DC) return false;
+    // FORK: keep manual input live, but a stationary midpoint from a held
+    // follow target must not replace interpolation between its true samples.
+    const uint32_t player = ld32(kPlayInfo + kPlayerPtr);
+    return (!player || !wwhd_t60_held(ld32(player + kProcId))) &&
            wwhd_t60_latch_pending(0xCA600000u ^ (proc + 0x248), wwhd_t60_step_counter);
 }
 std::unordered_map<uint32_t, Exec> g_exec;  // converted processes: the time of their newest step
@@ -295,7 +301,6 @@ const bool g_rot_newest = [] {
     return !e || atoi(e) != 0;
 }();
 constexpr float kRotStick = 0.1f;  // right-stick magnitude that counts as manual input (the raw -1..1 value)
-const uint32_t kPlayInfo = GD(0x1046F0B0);  // g_dComIfG_gameInfo.play (mods/hud_gate.cpp)
 constexpr uint32_t kEventRun = 0x5292;  // (before +0x5AB0: the same offset in every build)
 const uint32_t kMesgStatus = GI(0x5BB2), kScopeMesgStatus = GI(0x5BB3);  // (moved in the Japanese build: guest_addr.h GI)
 bool rot_manual_now() {
@@ -387,7 +392,6 @@ const bool g_hat_nc = [] {
     const char* e = getenv("WWHD_T60_HAT_FRAMEEND_NEGCTRL");
     return e && atoi(e) != 0;
 }();
-const uint32_t kPlayerPtr = GI(0x5B34);  // play + GI(0x5B34): the player actor (interp.cpp passlog)
 constexpr uint32_t kCLModel = 0x448;     // daPy_lk_c::mpCLModel
 constexpr uint32_t kHead = 15, kHatA = 26, kHatB = 27, kHatC = 28;  // CL_JNT_HEAD_JNT_e, CL_JNT_HATA..C_JNT_e
 constexpr uint32_t kHatJ[3] = {kHatA, kHatB, kHatC}, kHatP[3] = {kHead, kHatA, kHatB};  // (HATA under the head's frame)

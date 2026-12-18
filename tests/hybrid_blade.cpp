@@ -69,10 +69,12 @@ static void submit(unsigned link, int mCurProc, unsigned rflg, int mEquipItem=1)
     #include "submit.inc"
 }
 }
+#define HYBRID_TEST_BOSS_CONTACTS
 #include "hybrid_collision_dispatch.h"
 
 // Actor and server translation units use different views of guest memory.
 void orcaChecks();
+void rallyChecks();
 static auto& lessonServer = *gabi::at<cCcSState>(0xa000);
 void lessonCollider(u32 obj,u32 status,u32 actor,u32 id,short profile) {
     auto* c=collider(obj,status,actor,id,profile);
@@ -122,6 +124,15 @@ int main() {
     fork60::rope::mark(deck,68,5); // Rope 1 has an unread hit.
     assert(!first.allow(rope1) && first.allow(rope0));
     first.accepted();
+    constexpr unsigned span=0x30000, left=span+0x5a8+3*0x680+0x3a4;
+    auto* nearRope=collider(left,span+0x14aa8,span,69,0x59);
+    auto* farRope=collider(left+0x130,span+0x14aa8,span,69,0x59);
+    assert(!first.allow(nearRope));
+    fork60::rope::markBridge(left,69);
+    fork60::rope::markBridge(left+0x130,69);
+    assert(first.allow(nearRope));
+    first.accepted();
+    assert(first.allow(farRope));
     constexpr unsigned bat=0x11000, skeleton=0x15000;
     auto* batBody=collider(bat+0x98c,bat+0x400,bat,42,0xd7);
     auto* batAttack=collider(bat+0x734,bat+0x400,bat,42,0xd7);
@@ -159,6 +170,7 @@ int main() {
         gabi::store<float>(p, -1.f);
         gabi::store<float>(p+4, 0.f);
         Sweep last(part);
+        assert(!last.allow(nearRope) && last.allow(farRope) && last.secondArc());
         assert(!last.allow(rope0));
         assert(last.allow(rope2) && last.secondArc());
         assert(!last.allow(lastBone)); // one victim, even on another bone
@@ -262,6 +274,26 @@ int main() {
     wwhd_t60_first=1; wwhd_t60_tick30=0;
     submit(link,0,0,0);
     assert(!registered && !masses && !moves);
+    for (bool opens : {false,true}) {
+        ++wwhd_t60_step_counter;
+        wwhd_t60_first=1; wwhd_t60_tick30=0;
+        s_lkT60At.valid=true; s_lkT60At.start=opens;
+        gabi::store<unsigned short>(link+0x69b0,0x33);
+        submit(link,0,opens,0x33);
+        assert(registered==(opens?1:3) && !masses && moves==1);
+        Sweep swing(sword);
+        assert(swing.base && swing.bossOnly && !swing.allow(other) && swing.allow(other,true));
+        swing.accepted();
+        ++wwhd_t60_step_counter;
+        wwhd_t60_first=0; wwhd_t60_tick30=1;
+        submit(link,0,0,0x33);
+        assert(registered==3 && masses==(opens?1:3) && moves==1);
+        Sweep close(sword);
+        assert(close.allow(slow) && !close.allow(other,true));
+        Sweep arc(edge);
+        assert(arc.allow(slow)==!opens && arc.allow(enemy,true) && arc.secondArc());
+    }
+    gabi::store<unsigned short>(link+0x69b0,0);
     ::mode = 0;
     assert(!Sweep(sword).base);
     ::mode = 2;
@@ -270,5 +302,6 @@ int main() {
     dispatchChecks();
     assert(VirtualAlloc(PPC_MEM_BASE+0x101f0000,0x10000,0x3000,4)==PPC_MEM_BASE+0x101f0000);
     orcaChecks();
+    rallyChecks();
     return hybridResults();
 }

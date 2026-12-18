@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <vector>
 
 #include "runtime.h"
 
@@ -142,29 +143,24 @@ T60_EXPORT int wwhd_t60_latch_pending(uint32_t key, uint32_t frame) {
 // step only) from the next 30 Hz frame on, e.g. Link on a carrier that moves him once per frame. The requests made
 // during a frame become the holds of the next one at its first step; within a frame the holds stay fixed.
 namespace {
-constexpr int kHolds = 16;
-uint32_t g_hold_req[kHolds], g_hold_cur[kHolds];
-int g_hold_nreq = 0, g_hold_ncur = 0;
+// FORK: crowded surfaces can have more than 16 coupled riders.
+std::vector<uint32_t> g_hold_req, g_hold_cur;
 uint32_t g_hold_frame = ~0u;  // the frame whose holds g_hold_cur are
 void hold_latch(uint32_t frame) {
     if (frame == g_hold_frame) return;
     g_hold_frame = frame;
-    g_hold_ncur = g_hold_nreq;
-    std::copy(g_hold_req, g_hold_req + g_hold_nreq, g_hold_cur);
-    g_hold_nreq = 0;
+    g_hold_cur.swap(g_hold_req);
+    g_hold_req.clear();
 }
 }  // namespace
 T60_EXPORT void wwhd_t60_hold30_request(unsigned id) {
     hold_latch(wwhd_t60_frame);
-    for (int i = 0; i < g_hold_nreq; i++)
-        if (g_hold_req[i] == id) return;
-    if (g_hold_nreq < kHolds) g_hold_req[g_hold_nreq++] = id;
+    if (std::find(g_hold_req.begin(), g_hold_req.end(), id) == g_hold_req.end())
+        g_hold_req.push_back(id);
 }
 T60_EXPORT int wwhd_t60_held(unsigned id) {
     hold_latch(wwhd_t60_frame);
-    for (int i = 0; i < g_hold_ncur; i++)
-        if (g_hold_cur[i] == id) return 1;
-    return 0;
+    return std::find(g_hold_cur.begin(), g_hold_cur.end(), id) != g_hold_cur.end();
 }
 
 // "168,0x1DC" -> {168, 0x1DC, 0}; at most max entries (later ones are logged and left out); returns the first (0: none)
@@ -335,7 +331,8 @@ void reset_pair() { // FORK: restored states start on a full update
     g_build_n = g_spacing = 1;
     g_sub = g_world = false;
     g_tick = fork::hybrid::gamePass = true;
-    g_hold_ncur = g_hold_nreq = 0;
+    g_hold_cur.clear();
+    g_hold_req.clear();
     g_hold_frame = ~0u;
     hybridOwner = fork::hybrid::active();
     fork::hybrid::generation.fetch_add(1, std::memory_order_relaxed);

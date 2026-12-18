@@ -39,7 +39,7 @@ try {
         Export-LinkCode '04' '^    if \(liveTerrain && mCurProc != .*?;'
         '}'
         'void LinkFixture::observe(u32 acf, float moveStartY) {'
-        Export-LinkCode '04' '^    setWaterY\(\);\s+const bool lkT60SnapOn.*?(?=^    checkLavaFace\(oldPos)'
+        Export-LinkCode '04' '^    setWaterY\(\);\s+const bool lkT60SnapOn.*?(?=^    // FORK: final support)'
         '}'
     } | Set-Content "$out/terrain.inc" -Encoding UTF8
     & {

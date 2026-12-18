@@ -4,6 +4,7 @@
 #include "d/fork_enemy_server.h"
 #include "d/fork_beam_server.h"
 #include "d/fork_projectile_server.h"
+#include "d/fork_boss_contact.h"
 #include "d/fork_pickup_server.h"
 #include <tuple>
 
@@ -13,11 +14,12 @@ static constexpr float zero = 0;
 static bool reject, divide;
 static unsigned deliveries;
 static float reaction, endCap;
+#include "hybrid_boss_contacts.h"
 static cCcD_GObjInf* getGObjInf(cCcD_Obj* obj, CcObjectVtable*) { return obj; }
 static cCcD_GStts* getGStts(cCcD_Stts*, CcStatusVtable*) { return nullptr; }
 static cCcD_ShapeAttr* getShapeAttr(cCcD_Obj* obj) {
     auto* shape = gabi::at<cCcD_ShapeAttr>(gabi::ea(obj)+0xf8);
-    shape->__vtbl = gabi::at<CcShapeVtable>(0x400);
+    if (!bossGeometry) shape->__vtbl = gabi::at<CcShapeVtable>(0x400);
     return shape;
 }
 u32 cCcD_DivideInfo_Chk(cCcD_DivideInfo*,cCcD_DivideInfo*) { return divide; }
@@ -32,6 +34,7 @@ template<class R, class... Args> static R fixtureVirtual(u32 code, Args... args)
     } else if constexpr (sizeof...(Args)==3) {
         // Thin target at X. The production dispatch chooses the segment.
         unsigned from = gabi::ea(std::get<0>(a)) + 0x20;
+        if (bossGeometry) return bossCross(from,gabi::ea(std::get<1>(a))+0x20,crossState.cross);
         float x = gabi::load<float>(gabi::ea(std::get<1>(a)) + 0x20);
         crossState.cross.x=x;
         crossState.cross.y=crossState.cross.z=0;
@@ -220,4 +223,7 @@ static void dispatchChecks() {
         check({first,link,second});
         assert(deliveries==(closing==guard) && hit(link)==(closing==guard));
     }
+#ifdef HYBRID_TEST_BOSS_CONTACTS
+    bossChecks(make,tick,check,hit);
+#endif
 }

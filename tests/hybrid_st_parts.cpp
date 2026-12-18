@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include "hybrid_checks.h"
 #include "parts.inc"
+#include "hybrid_st_pause.h"
 #include "terrain.inc"
 #include "damage.inc"
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
@@ -339,6 +340,7 @@ static void recovered(bool split) {
             m.redirected=m.landed=true;
         }
         phase(false); execute(a); execute(upper);
+        skipPair();
         phase(true);
         for(auto* who:{a,upper}) {
             auto* m=hybrid::closing(who);
@@ -358,6 +360,8 @@ static void recovered(bool split) {
             mask=0;
             execute(upper);
             if (i==35) CHECK(mask==0x1f);
+            if (i==445 || i==448) skipPair();
+            CHECK(a->mTimers[1]==450-i);
             phase(true); execute(a); execute(upper);
         }
         CHECK(a->mTimers[1]==1 && a->mUpperSeparate);
@@ -369,7 +373,10 @@ static void recovered(bool split) {
         frame(); CHECK(a->mReassembleWait==200);
         for(int i=0;i<199;i++) frame();
         CHECK(a->mReassembleWait==1 && !a->mPartCommand);
-        frame(); CHECK(a->mPartCommand==2 && a->mReassembleWait==0);
+        phase(false); execute(a); skipPair();
+        CHECK(a->mReassembleWait==1 && a->mTimers[0]==1 && !a->mPartCommand);
+        phase(true); execute(a);
+        CHECK(a->mPartCommand==2 && a->mReassembleWait==0);
     }
     bool homing=false, docking=false;
     for(int i=0;i<499 && a->mActionState!=ST_ACTION_PATROL;i++) {
@@ -410,6 +417,58 @@ static st_p& detached(int j,int state,float y,float vy) {
     if(j==15) a->mHeadState=2;
     return b;
 }
+static void pausedFlight() {
+    setup();
+    auto& b=detached(1,5,300,40);
+    b.mPartVelocity.z=9;
+    b.mPartRotAdd.y=-37;
+    const unsigned frameBefore=a->mFrameCounter;
+    phase(false); execute(a);
+    CHECK(b.mPartPos.z==4.5f && b.mPartPos.y==320.625f && b.mPartVelocity.y==37.5f);
+    skipPair();
+    CHECK(a->mTimers[0]==200 && a->mReassembleWait==200 && a->mFrameCounter==frameBefore);
+    phase(true); execute(a);
+    hybridCheck("paused-flight",b.mPartPos.z==9 && b.mPartPos.y==340 && b.mPartVelocity.y==35 &&
+                b.mPartRot.y==-37 && a->mTimers[0]==199 && a->mReassembleWait==199 &&
+                a->mFrameCounter==frameBefore+1,
+                "z=%g y=%g vy=%g rot=%d timer=%d recall=%d",double(b.mPartPos.z),double(b.mPartPos.y),
+                double(b.mPartVelocity.y),int(b.mPartRot.y),int(a->mTimers[0]),int(a->mReassembleWait));
+    // Follow the next two legs too. Move before gravity gives
+    // y(t) = 300 + 40t - 2.5t(t-1). All samples are exact dyadics.
+    for (int i : {3,4}) {
+        skipPair();
+        phase(i==4); execute(a);
+        const float t=.5f*i;
+        hybridCheck("paused-flight",b.mPartPos.y==300+40*t-2.5f*t*(t-1) &&
+                    b.mPartVelocity.y==40-5*t && b.mPartPos.z==9*t &&
+                    a->mReassembleWait==200-i/2 && a->mTimers[0]==200-i/2,
+                    "half=%d z=%g y=%g vy=%g",i,double(b.mPartPos.z),double(b.mPartPos.y),
+                    double(b.mPartVelocity.y));
+    }
+    // Same raw gap, but either two live turns passed without this actor
+    // or the slot now belongs to a new process. Neither inherits a leg.
+    for (bool replacement : {false,true}) {
+        setup();
+        auto& part=detached(1,5,300,40);
+        part.mPartVelocity.z=9;
+        phase(false); execute(a);
+        skipPair(replacement ? Gap::Menu : Gap::MissedLive);
+        if (replacement) ++a->mBsPcId;
+        phase(true);
+        hybridCheck("paused-flight",!parts::current(a) && !hybrid::closing(a),
+                    "stale body or leg, replacement=%d",replacement);
+        part.mPartPos.set(0,200,0);
+        part.mPartVelocity.set(0,10,6);
+        execute(a);
+        hybridCheck("paused-flight",part.mPartPos.z==6 && part.mPartPos.y==210 &&
+                    part.mPartVelocity.y==5,"fresh close, replacement=%d z=%g y=%g vy=%g",
+                    replacement,double(part.mPartPos.z),double(part.mPartPos.y),double(part.mPartVelocity.y));
+        frame();
+        hybridCheck("paused-flight",part.mPartPos.z==12 && part.mPartPos.y==215 &&
+                    part.mPartVelocity.y==0,"re-entry, replacement=%d z=%g y=%g vy=%g",
+                    replacement,double(part.mPartPos.z),double(part.mPartPos.y),double(part.mPartVelocity.y));
+    }
+}
 static void ballistic() {
     for(float v:{40.f,0.f,-49.f,-50.f,-51.f}) {
         setup();
@@ -429,6 +488,7 @@ static void ballistic() {
     ceiling=1e5; phase(true); execute(a); CHECK(b.mPartPos.y==98.125f && b.mPartVelocity.y==-7.5f);
     setup(); auto& w=detached(1,5,100,0); wall=35; w.mPartVelocity.z=10;
     phase(false); execute(a); CHECK(w.mPartPos.z==0 && w.mPartVelocity.z==-3);
+    skipPair();
     wall=1e5; phase(true); execute(a); CHECK(w.mPartPos.z==-1.5f);
     setup(); auto& bounce=detached(2,5,28,-45);
     int count=draws;
@@ -461,6 +521,7 @@ static void skull() {
     phase(true); execute(a); CHECK(headHits==2 && a->health==8);
     setup(); auto& landing=detached(15,6,4,-15);
     phase(false); execute(a); CHECK(landing.mWaitTimer==7 && landing.mPartPos.y==0);
+    skipPair();
     phase(true); execute(a); CHECK(landing.mWaitTimer==7 && landing.mPartVelocity.y==0);
     for(int i=0;i<5;i++) frame();
     CHECK(landing.mWaitTimer==2 && landing.mPartVelocity.y==0);
@@ -495,6 +556,7 @@ static void skull() {
         if (bad("death-phase")) tags.erase(gabi::ea(&a->mParts[15])+7);
         execute(a);
         REQUIRE("death-phase",deletes==int(y==23));
+        skipPair();
         phase(true); execute(a);
         CHECK(deletes==1 && drops==1 && switches==1 && saved==1);
     }
@@ -513,6 +575,7 @@ static void lastHead() {
         CHECK(mask==unsigned(lane!=0 && lane!=3) && bodySamples==1);
         CHECK(a->mBodySph[0].mSph.mCenter.y==h.mPartPos.y);
         if(lane && !bad("last-hit")) hit(0);
+        if(lane==1 || lane==2) skipPair();
         phase(true); execute(a);
         gabi::store<unsigned>(0x14010,0);
         if(lane==4) {
@@ -571,6 +634,7 @@ static void docking() {
     waiting.mWaitTimer=5;
     phase(false); execute(a);
     CHECK(waiting.mWaitTimer==5 && waiting.mPartRot.y==128);
+    skipPair();
     phase(true); execute(a);
     CHECK(waiting.mWaitTimer==4 && waiting.mPartRot.y==256);
     phase(false); execute(a);
@@ -583,12 +647,14 @@ static void docking() {
     phase(false); execute(a);
     CHECK(b.mPartPos.x==17.5f && b.mPartRot.y==-18);
     jointShift=60; // joint reverses direction between calculations
+    skipPair();
     phase(true); execute(a);
     if (bad("replay")) b.mPartPos.x=25;
     REQUIRE("replay",b.mPartPos.x==20 && b.mPartRot.y==-37 && b.mDetached);
     b.mPartPos.x=53;
     phase(false); execute(a);
     CHECK(!b.mDetached && !b.mPartState && a->mPartsAttached==25);
+    skipPair();
     phase(true); execute(a); CHECK(b.mPartPos.x==60 && a->mMode==2 && a->mPartsAttached==25);
     frame(); CHECK(a->mMode==100 && a->mTimers[0]==10 && a->mPartsAttached==25);
     setup(); auto& fly=detached(1,1,80,0);
@@ -597,6 +663,7 @@ static void docking() {
     CHECK(fly.mPartPos.z>-200 && fly.mFlySpeed==.505f);
     auto xyz=fly.mPartPos.get();
     fly.mPartVelocity.set(-8,10,-14);
+    skipPair();
     phase(true); execute(a);
     CHECK(fly.mPartPos.x==xyz.x-4 && fly.mPartPos.y==xyz.y+5 &&
           fly.mPartPos.z==xyz.z-7 && fly.mFlySpeed==.51f);
@@ -612,6 +679,7 @@ static void upperLaunch() {
     int n=draws;
     phase(false); execute(upper);
     CHECK(draws==n+1 && mask==0x1f && upper->mMode==3);
+    skipPair();
     phase(true); execute(upper);
     CHECK(draws==n+1 && upper->mMode==4 && upper->mTimers[0]==20);
     stActor(hero).current.pos.z+=800;
@@ -623,6 +691,7 @@ static void upperLaunch() {
     phase(false); execute(upper);
     if(bad("launch")) upper->speed.y=0;
     REQUIRE("launch",upper->current.pos.y==15.625f && upper->speed.y==27.5f);
+    skipPair();
     phase(true); execute(upper);
     CHECK(upper->mMode==1 && upper->current.pos.y==30 && upper->speed.y==25);
     // Upper executes last on the midpoint, then first on the closing
@@ -630,6 +699,7 @@ static void upperLaunch() {
     frame(); a->mTimers[1]=1;
     phase(false); execute(a); execute(upper);
     float mid=upper->mParts[15].mPartPos.y;
+    skipPair();
     phase(true); execute(upper); execute(a);
     CHECK(deletes==1 && !upperLive && a->mParts[15].mPartState==1);
     CHECK(a->mParts[15].mPartPos.y!=mid && a->mParts[15].mPartPos.y==upper->mParts[15].mPartPos.y);
@@ -694,6 +764,7 @@ static void ownership() {
     CHECK(a->mWeaponState==2 && stActor(weapon).current.pos.y==mace.mPartPos.y);
     gabi::store<u8>(weapon+0x430,3);
     stActor(weapon).current.pos.set(91,83,74);
+    skipPair();
     phase(true); execute(a);
     if (bad("stolen")) a->mWeaponState=10;
     REQUIRE("stolen",!a->mWeaponState && a->mMode==2 && mace.mPartState==5 && mace.mDetached);
@@ -726,9 +797,23 @@ static void interruptions() {
         if(which==4) a->mDeleteRequest=1;
         phase(false); execute(a);
         CHECK(!lines && b.mPartPos.y==300 && b.mPartVelocity.y==20);
-        if(which<2) {
+        if(which==0) {
+            // Legacy performs one whole move on the closing step.
             phase(true); execute(a);
             CHECK(b.mPartPos.y==320 && b.mPartVelocity.y==15);
+        } else if(which==1) {
+            // Render-only never advances simulation, even on a tick30
+            // phase. Resume with a fresh physical pair and no catch-up.
+            const u32 counter = a->mFrameCounter;
+            phase(true); execute(a);
+            CHECK(!lines && b.mPartPos.y==300 && b.mPartVelocity.y==20);
+            CHECK(a->mFrameCounter==counter);
+            mode=1;
+            phase(false); execute(a);
+            CHECK(b.mPartPos.y==310.625f && b.mPartVelocity.y==17.5f);
+            phase(true); execute(a);
+            CHECK(b.mPartPos.y==320 && b.mPartVelocity.y==15);
+            CHECK(a->mFrameCounter==counter+1);
         }
         mode=1;
     }
@@ -758,7 +843,7 @@ int main(int argc,char** argv) {
     for(int i=0;i<7;i++) cc_j_no.values[i]=js[i];
     l_HIO.mPatrolSpeed=6; l_HIO.mStepStartFrame1=9; l_HIO.mStepEndFrame1=21;
     l_HIO.mStepStartFrame2=44; l_HIO.mStepEndFrame2=53; l_HIO.mReassembleTime=200;
-    ballistic(); skull(); lastHead(); animatedSplit(); upperLaunch(); docking();
+    pausedFlight(); ballistic(); skull(); lastHead(); animatedSplit(); upperLaunch(); docking();
     ownership(); interruptions(); recovered(false); recovered(true);
     headDamage();
     upperLanding();

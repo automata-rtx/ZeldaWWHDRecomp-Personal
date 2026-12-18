@@ -1,4 +1,4 @@
-# Real Link procedures with supplied engine services and level-ground toe samples.
+# Real Link procedures with supplied engine services, level-ground toe samples and a fixed swim phase.
 param(
     [string]$Compiler = 'F:/DevelopmentProjects/wwhd-toolchain/llvm-mingw-20260922-ucrt-x86_64/bin/clang++.exe',
     [string]$Python = 'python',
@@ -13,6 +13,8 @@ try {
     New-Item -ItemType Directory -Force $out | Out-Null
     function Export-WalkCode($unit, $pattern) {
         $path = if ($unit -eq 'lib') { 'SSystem/SComponent/c_lib.cpp' }
+            elseif ($unit -eq 'play') { 'd/d_s_play.cpp' }
+            elseif ($unit -eq 'ship') { 'include/d/actor/d_a_ship_t60.h' }
             elseif ($unit -eq 'main') { 'd/actor/d_a_player_main.cpp' }
             else { "d/actor/d_a_player_main_$unit.cpp" }
         $found = [regex]::Matches((Get-Content -Raw "decomp/wwhd_src/$path"), "(?ms)$pattern")
@@ -43,17 +45,19 @@ try {
         'void daPy_lk_c::posMoveFromFootPos() { const float dt = t60::dt(); double step = toe;'
         Export-WalkCode '03' '^    auto& walk = .*?;.*?^    if \(stopped\) r = 0;'
         Export-WalkCode '03' '^    const float oldForward = part.*?(?=^    /\* true60 \(d_a_player_footga)'
-        Export-WalkCode '03' '^    if \(!\(std::fabs\(v\) < 0.05f\)\) \{\s+s32 proc = mCurProc;\s+speedF = v;'
-        '        (void)proc; {'
+        Export-WalkCode '03' '^    float strokeDx = .*?\s+s32 proc = mCurProc;\s+speedF = v;'
+        Export-WalkCode '03' '^        if \(proc == LinkMotionConstants::daPyProc_SWIM_MOVE_e\) \{.*?^        \}(?= else if \(proc == LinkMotionConstants::daPyProc_CUT_ROLL_e)'
+        '        else {'
         Export-WalkCode '03' '^            u16 ay = part .*?(?=^    z0 = )'
-        Export-WalkCode '03' '^    const float endX = part .*?^        current.pos.z = q\[2\];'
+        Export-WalkCode '03' '^    const float strokeX = stroke .*?^        current.pos.z = q\[2\];'
         '    }'
-        Export-WalkCode '03' '^    if \(part\) \{\s+speed.x = \(mOldSpeed.x .*?^    \}'
+        Export-WalkCode '03' '^    if \(stroke\) \{\s+speed.x = strokeX;.*?^    if \(part\) \{\s+speed.x = \(mOldSpeed.x .*?^    \}'
         '    mOldSpeed.copy(speed); }'
         '#endif'
     } | Set-Content "$out/walk.inc" -Encoding UTF8
     & {
         # Shared procedure entry stamps and the actual hold decision in execute.
+        (Export-WalkCode play '^s8 dScnPly::dScnPly_ply_c::calcPauseTimer\(.*?^\}').Replace('dScnPly::dScnPly_ply_c::','')
         'BOOL daPy_lk_c::commonProcInit(int proc) {'
         Export-WalkCode '01' '^    lkT60_procEntered\(.*?^    lkT60_procInitTurn\(.*?;'
         Export-WalkCode '01' '^    mCurProc = proc;'
@@ -102,7 +106,20 @@ try {
         Export-WalkCode '04b' '^void daPy_lk_c::setSpeedAndAngleAtn\(.*?^BOOL daPy_lk_c::procAtnMove\(.*?^\}'
         Export-WalkCode '04b' '^static bool g_lkT60AtnMoveCall .*?^BOOL daPy_lk_c::procAtnActorMove\(.*?^\}'
         Export-WalkCode '05' '^BOOL daPy_lk_c::procSideStep\(.*?^\}'
+        (Export-WalkCode '07' '^void daPy_lk_c::setSpeedAndAngleSwim\(.*?^\}').Replace('Link07::gameInfo()->play.mEvtCtrl.mMode == 0','!eventRunning')
+        Export-WalkCode '07' '^BOOL daPy_lk_c::checkNextModeSwim\(.*?^\}'
+        Export-WalkCode '07' '^BOOL daPy_lk_c::procSwimWait\(.*?^\}'
+        Export-WalkCode '07' '^BOOL daPy_lk_c::procSwimMove\(.*?^\}'
+        Export-WalkCode '04b' '^BOOL daPy_lk_c::procSwimMove_init\(.*?^\}'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::procSwimWait_init\(.*?^\}'
     } | Set-Content "$out/hop.inc" -Encoding UTF8
+    & {
+        Export-WalkCode ship '^struct Ship60NextMode \{.*?^static inline void ship60_nextModeLeave\(.*?^\}'
+        'BOOL daPy_lk_c::procShipReady_init() { ++boards; auto* ship = shipActor;'
+        Export-WalkCode '02' '^    commonProcInit\(player02tail::daPyProc_SHIP_READY_e\);'
+        Export-WalkCode '02' '^    reinterpret_cast<player02tail::ShipView\*>\(ship\)->mNextMode = 3;'
+        '    mNormalSpeed=0; return true; }'
+    } | Set-Content "$out/boarding.inc" -Encoding UTF8
     $llvm = (Get-ChildItem (Split-Path $Compiler) -Filter 'libLLVM-*.dll' | Select-Object -First 1).FullName
     foreach ($unit in 'driver','motion') {
         $flags = @()

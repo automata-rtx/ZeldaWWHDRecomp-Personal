@@ -1,7 +1,28 @@
 // Production actor bodies in guest memory. The model and BG consumers see
 // the same matrix, and the hull sees an independently prescribed wave field.
+#include <cstdlib>
+struct Rider {
+    unsigned mBsPcId=0;
+    int calls=0, sequence=0;
+    __attribute__((visibility("default"))) void read(unsigned ship);
+};
+
+#ifdef WATER_RIDER
+#include "d/actor/d_a_player_main_02.h"
+#include "d/actor/fork_ship_ride.h"
+void Rider::read(unsigned ship){
+    auto* sh=gabi::at<fopAc_ac_c>(ship);
+    auto LK_voiceStart=[](int){std::abort();}; // jumpRate <= .16
+    auto setSingleMoveAnime=[&](int clip,float,float,int,float){
+        ++calls;
+        sequence=sequence*10+(clip==player02::ANM_SHIP_JUMP1?1:clip==player02::ANM_SHIP_JUMP2?2:9);
+    };
+#include "rider.inc"
+}
+#else
 #include "d/actor/d_a_ship.h"
 #include "d/actor/d_a_ship_t60.h"
+#include "d/actor/fork_ship_ride.h"
 #include "d/actor/d_a_obj_tide.h"
 #include "d/actor/d_a_obj_tide_t60.h"
 #include "d/actor/fork_surface.h"
@@ -71,7 +92,11 @@ static void translate(Mtx34* m,cXyz* v,cXyz* out){
     out->set(m->m[0][3]+v->x,m->m[1][3]+v->y,m->m[2][3]+v->z);
 }
 static void subtract(cXyz* a,cXyz* out,cXyz* b){out->set(a->x-b->x,a->y-b->y,a->z-b->z);}
-static float length(cXyz* v){return std::hypot((float)v->x,(float)v->z);}
+static float length(cXyz* v){
+    // PSVECSquareMag (sdk/mtx/vec.cpp) rounds x*x before adding z*z.
+    const float x=v->x,y=v->y,z=v->z;
+    return std::sqrt(std::fma(z,z,x*x)+y*y);
+}
 static constexpr double angleUnit=3.141592653589793/32768.;
 static float sine(s16 phase){return std::sin(phase*angleUnit);}
 static int draws, samples;
@@ -100,7 +125,8 @@ enum {frontGuard,backGuard,leftGuard,rightGuard};
 #define cM_rndF(x) (++draws,(x)*.5f)
 #define daSea_ChkArea(x,z) inSea
 #define daSea_calcWave height
-#define dComIfGp_getLinkPlayer() ((fopAc_ac_c*)nullptr)
+static auto* linkPlayer=gabi::at<fopAc_ac_c>(0x100a0000);
+#define dComIfGp_getLinkPlayer() linkPlayer
 #define cLib_addCalc motion::cLib_addCalc
 
 // Normal sail, raised mast, constant light tailwind and a clear channel.
@@ -121,9 +147,11 @@ u32 daShip_c::seStart(u32,cXyz*){return 0;}
 void hd_seStartByName(u32){}
 void dKyw_tact_wind_set(s16,s16){CHECK(false);}
 cXyz* dKyw_get_wind_vec(){return hullPoint(4,0,0,1);}
+static float tailwind=.1f;
+static bool pressJump;
 be<float>* dKyw_get_wind_power(){
     auto* power=gabi::at<be<float>>(0x10031060);
-    *power=.1f;
+    *power=tailwind;
     return power;
 }
 extern "C" float wwhd_fork_sail_wind(unsigned,float value,bool){return value;}
@@ -133,7 +161,7 @@ extern "C" float wwhd_fork_sail_wind(unsigned,float value,bool){return value;}
 #define cM_scos(a) float(std::cos((s16(a)&~7)*angleUnit))
 #define dComIfGp_ea() 0x10080000u
 #define ship_isLinkPlayer0() true
-#define CPad_R_LOCK_TRIGGER(pad) false
+#define CPad_R_LOCK_TRIGGER(pad) pressJump
 #define ship60_frameEndFrame(...) 20.f
 #define ship60_passEnd(...) false
 #define ship60_endRate(...) 1.f
@@ -146,12 +174,47 @@ extern "C" float wwhd_fork_sail_wind(unsigned,float value,bool){return value;}
 #define cLib_addCalcAngleS(p,...) (*(p)=ship60_waveDamp(*(p)))
 #define cM_ssin sine
 #define Local Scratch
+#define ship_playerStatus0() daPyStts0_SHIP_RIDE_e
 #include "hull.inc"
+#undef ship_playerStatus0
 #undef Local
 static Hull* hull=gabi::at<Hull>(0x10000000);
 #undef cM_ssin
 #define cM_ssin(a) float(std::sin((s16(a)&~7)*angleUnit))
 #include "water_move.inc"
+static struct {u8 mEventRun; u32 mCameraAttentionStatus;} orbitPlay;
+struct ShipExecSave {u8 mBombNum;};
+static auto* whirl=gabi::at<fopAc_ac_c>(0x10090000);
+static int captureRequests;
+#define fopAcM_SearchByID(id) ((id)==whirl->mBsPcId?whirl:nullptr)
+#define dCamera_SetTypeForce(...) ((void)0)
+#define daPy_shipSpecialDemoStart(...) (++captureRequests,false)
+#define procWhirlDown_init() CHECK(false)
+#define cM_atan2f(x,z) std::atan2(float(x),float(z))
+#define ship_exec_play() (&orbitPlay)
+#define ship_playerStatus0() 0
+#define dSv_base() 0x10081000u
+#define fopAcM_GetRoomNo(a) int((a)->current.roomNo)
+#define cLib_chaseF motion::cLib_chaseF
+#define ShipExec_radToAngle(x) s16((x)/angleUnit)
+#define ship_cpf(a,b) ((a)=(b))
+#define Local Scratch
+#define std_sqrtf std::sqrt
+#include "orbit.inc"
+#undef std_sqrtf
+#undef cM_atan2f
+#undef procWhirlDown_init
+#undef daPy_shipSpecialDemoStart
+#undef dCamera_SetTypeForce
+#undef fopAcM_SearchByID
+#undef Local
+#undef ship_cpf
+#undef ShipExec_radToAngle
+#undef cLib_chaseF
+#undef fopAcM_GetRoomNo
+#undef dSv_base
+#undef ship_playerStatus0
+#undef ship_exec_play
 #undef cLib_addCalc
 #undef cLib_addCalcAngleS
 #undef cM_ssin
@@ -637,7 +700,198 @@ static void landingTurn(int n,int phase,int side){
         badXZ,double(firstXZ)/n,gotX,gotZ,wantX,wantZ,badVelocity,
         int(hull->shape_angle.y)-yaw,hull->current.pos.x-x,hull->current.pos.z-z);
 }
-int main(){
+// Run the rider's actual two animation requests after contact. A held
+// reader only observes the closing sample. A repeated placement is legal.
+static void rideEvents(int phase,bool relaunch,bool held){
+    resetShip();
+    Rider rider;
+    motion::sincosTable.sin=0;
+    motion::sincosTable.cos=1;
+    hull->mCurMode=MODE_STEER_MOVE_e;
+    hull->mPart=PART_STEER_e;
+    hull->mBodyAnmFileIdx=dRes_INDEX_SHIP_BCK_FN_MAST_ON2_e;
+    hull->mTargetSpeed=10000;
+    hull->onStateFlg(daSFLG_FLY_e|daSFLG_SAIL_ON_e);
+    hull->current.pos.y=4.6875f;
+    hull->speed.y=-7.5f;
+    tailwind=.5f;
+    for(int i=0;i<4;i++){
+        step(phase+i);
+        hull->timers();
+        pressJump=relaunch && i==1;
+        hull->procSteerMove();
+        hull->move();
+        hull->contact();
+        const bool flying=relaunch && i>0;
+        CHECK(bool(hull->checkStateFlg(daSFLG_FLY_e))==flying);
+        CHECK(hull->impact()==(i==0));
+        if(held && !t60::tick30()) continue;
+        if(held) t60_set_dt(1.f);
+        Rider wrong;
+        wrong.mBsPcId=123;
+        wrong.read(gabi::ea(hull));
+        CHECK(!wrong.calls);
+        rider.read(gabi::ea(hull));
+        rider.read(gabi::ea(hull));
+        hybridCheck("landing-turn",rider.sequence==(flying?21:2) && rider.calls==(flying?2:1),
+            "rider phase=%d re-jump=%d held=%d i=%d animation requests=%d expected=%d",
+            phase,relaunch,held,i,rider.sequence,flying?21:2);
+    }
+    tailwind=.1f;
+}
+
+// Reverse order: a crest catches the new jump on its second sample.
+// Move the surface one binary32 value down for a miss.
+static void crestAfterLaunch(int phase,bool held,bool hit){
+    resetShip();
+    Rider rider;
+    motion::sincosTable.sin=0;
+    motion::sincosTable.cos=1;
+    hull->mCurMode=MODE_STEER_MOVE_e;
+    hull->mPart=PART_STEER_e;
+    hull->mBodyAnmFileIdx=dRes_INDEX_SHIP_BCK_FN_MAST_ON2_e;
+    hull->mTargetSpeed=10000;
+    hull->onStateFlg(daSFLG_SAIL_ON_e);
+    tailwind=.5f;
+    for(int i=0;i<3;i++){
+        step(phase+i);
+        hull->timers();
+        pressJump=i==0;
+        hull->procSteerMove();
+        hull->move();
+        // vy=40 and g=-2.5 give y(1)=37.5.
+        sea=i==1 ? (hit?37.5f:std::nextafter(37.5f,0.f)) : 0.f;
+        hull->contact();
+        CHECK(hull->impact()==(i==1 && hit));
+        CHECK(bool(hull->checkStateFlg(daSFLG_FLY_e))==(!hit || i==0));
+        if(held && !t60::tick30()) continue;
+        if(held) t60_set_dt(1.f);
+        rider.read(gabi::ea(hull));
+        hybridCheck("landing-turn",rider.sequence==(hit && i>0?12:1),
+            "launch phase=%d held=%d hit=%d i=%d animation requests=%d",
+            phase,held,hit,i,rider.sequence);
+    }
+    tailwind=.1f;
+}
+
+static void rideControls(){
+    resetShip();
+    Rider reader;
+    hull->onStateFlg(daSFLG_FLY_e);
+    step(0);
+    hull->contact();
+    CHECK(hull->checkStateFlg(daSFLG_LAND_e));
+    step(0,2); reader.read(gabi::ea(hull)); // picture must not consume the event
+    CHECK(!reader.calls);
+    step(1); reader.read(gabi::ea(hull)); // ship skipped this turn
+    CHECK(!reader.calls);
+    for(int n:{1,2}){
+        step(n-1,0,n);
+        Rider legacy;
+        legacy.read(gabi::ea(hull));
+        legacy.read(gabi::ea(hull));
+        CHECK(legacy.sequence==22);
+    }
+}
+
+static void rideMissingPlayer(int phase){
+    resetShip();
+    auto* player=linkPlayer;
+    Rider reader;
+    step(0);
+    hull->onStateFlg(daSFLG_LAND_e);
+    linkPlayer=nullptr;
+    CHECK(hull->skipped());
+    step(1);
+    linkPlayer=player;
+    hull->timers();
+    hull->contact();
+    reader.read(gabi::ea(hull));
+    CHECK(!reader.calls);
+    resetShip();
+    step(phase);
+    hull->onStateFlg(daSFLG_FLY_e);
+    linkPlayer=nullptr;
+    CHECK(hull->skipped());
+    // Simulate losing the player between entry and publication, with
+    // the frame's mounted status still set. There must be no ID-zero delivery.
+    hull->contact();
+    CHECK(hull->checkStateFlg(daSFLG_LAND_e));
+    linkPlayer=player;
+    CHECK(!hull->skipped());
+    reader.read(gabi::ea(hull));
+    CHECK(!reader.calls);
+    step(phase+1);
+    hull->timers();
+    hull->contact();
+    reader.read(gabi::ea(hull));
+    CHECK(!reader.calls);
+    step(phase+2);
+    hull->timers();
+    hull->onStateFlg(daSFLG_JUMP_e|daSFLG_FLY_e);
+    hull->current.pos.y=5;
+    hull->contact();
+    reader.read(gabi::ea(hull));
+    hybridCheck("landing-turn",reader.sequence==1,"null rider phase=%d requests=%d",phase,reader.sequence);
+}
+
+// A stationary whirl at the origin. Each sample remeasures the offset,
+// as setWhirlActor does before execute. Start on +Z to remove atan error.
+static void circle(int phase,float speed,bool replace=false,float startRadius=3000.f,int n=2){
+    resetShip();
+    captureRequests=0;
+    whirl->current.pos.set(0,0,0);
+    whirl->mBsPcId=21;
+    hull->mWhirlID=21;
+    hull->mWhirlCircleFlg=1;
+    hull->mCurMode=MODE_STEER_MOVE_e;
+    hull->current.pos.set(0,0,startRadius);
+    hull->speedF=speed;
+    const float goal=std::fma(30.f,(4000.f-startRadius)*(1.f/3500),10.f);
+    const float gap=goal-speed;
+    const float end=speed+std::copysign(std::min(std::abs(gap),std::clamp(std::abs(gap)*.1f,1.f,5.f)),gap);
+    for(int i=0;i<n;i++){
+        step(i+phase,n==2,n);
+        if(replace && i==1){
+            whirl->mBsPcId=22;
+            hull->mWhirlID=22;
+        }
+        hull->old.pos.copy(hull->current.pos);
+        hull->setWhirlActor();
+        CHECK(!captureRequests);
+        CHECK(!sailing::begin(hull));
+        const float measured=hull->mForceMoveDist;
+        hull->orbit();
+        if(replace && i==1){
+            // Only the whirl's process identity changed. Start another
+            // half from the measured radius, despite matching pose/speed.
+            CHECK(hull->mForceMoveDist==(measured+(measured-.6f))*.5f);
+            continue;
+        }
+        const bool full=i+1==n && !replace;
+        const float radius=startRadius-(full?.6f:.3f);
+        const float velocity=full?end:(speed+end)*.5f;
+        const float travel=full?end:speed*.125f+end*.375f;
+        const float angle=full?end/radius:.125f*(speed/startRadius)+.375f*(end/(startRadius-.6f));
+        const double theta=std::floor(angle/(8*angleUnit))*8*angleUnit;
+        const float dx=radius*float(std::sin(theta));
+        // The absolute point is stored as binary32 before subtraction.
+        const float dz=radius*float(std::cos(theta))-startRadius;
+        const float scale=travel/std::sqrt(std::fma(dz,dz,dx*dx));
+        const float px=dx*scale,pz=startRadius+dz*scale;
+        hybridCheck("landing-turn",hull->speedF==velocity && hull->mForceMoveDist==radius &&
+            hull->mTargetSpeed==(full && std::abs(goal-end)<3.f?10000.f:0.f) &&
+            hull->current.pos.x==px && hull->current.pos.z==pz && hull->mForceMoveAngle==angle,
+            "orbit phase=%d speed=%g replace=%d i=%d v=%g want=%g position=(%.9g,%.9g) want=(%.9g,%.9g)",
+            phase,speed,replace,i,float(hull->speedF),velocity,float(hull->current.pos.x),float(hull->current.pos.z),px,pz);
+        if(full){
+            hull->setWhirlActor();
+            hybridCheck("landing-turn",captureRequests==int(std::hypot(double(px),double(pz))<500),
+                "orbit capture phase=%d n=%d radius=%g requests=%d",phase,n,startRadius,captureRequests);
+        }
+    }
+}
+__attribute__((visibility("default"))) int main(){
     void* base=gabi::at<void>(0x10000000);
     CHECK(VirtualAlloc(base,0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==base);
     tides();
@@ -649,5 +903,19 @@ int main(){
         landingTurn(1,0,side);
         for(int phase:{0,1}) landingTurn(2,phase,side);
     }
+    rideControls();
+    circle(0,25,false,3000,1);
+    circle(0,25,false,501,1);
+    for(int phase:{0,1}){
+        rideMissingPlayer(phase);
+        circle(phase,25.f);
+        circle(phase,25,false,501);
+        circle(phase,25,false,502);
+        for(bool relaunch:{true,false}) for(bool held:{false,true}) rideEvents(phase,relaunch,held);
+        for(bool hit:{true,false}) for(bool held:{false,true}) crestAfterLaunch(phase,held,hit);
+        for(float speed:{100.f,5.f,18.5f}) circle(phase,speed);
+        circle(phase,25,true);
+    }
     return hybridResults();
 }
+#endif

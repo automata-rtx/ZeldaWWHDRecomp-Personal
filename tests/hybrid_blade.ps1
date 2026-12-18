@@ -50,9 +50,21 @@ try {
         '  ++polls; pollDt=t60::dt(); teachAction(nullptr);'
         Export-LessonPath npc_ji1_exec '^  mGuardCyl.SetC\(.*?^\}'
     } | Set-Content "$out/lesson.inc"
-    & $Compiler -std=c++20 -static -O2 -UNDEBUG -ffp-contract=off -DGABI_GAME_BUILD=1 -DGABI_T60=1 "-I$out" -Itests -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_blade.cpp tests/hybrid_orca.cpp -o "$out/check.exe"
+    & {
+        # In-flight update, hit reader, rally, cooldown and real registrations.
+        # No stage, emitters, AI or boss-side swing in the fixture.
+        Export-LessonPath fganon '^static void energy_ball_move\(.*?(?=^    if \(actor->mBallState == 35\))'
+        '    if (actor->mBallState == 35) { actor->mBallState=0; return; }'
+        Export-LessonPath fganon '^    if \(actor->mBallState >= 3\) \{.*?(?=^        fg_PSMTXTrans)'
+        '        bool sword=false, bottle=false, reflected=false;'
+        (Export-LessonPath fganon '^        if \(actor->mBallState == 4\) \{\s+// The actual incoming.*?^        \}') -replace '(?s)gabi::call_ptr<s32>.*?player\);','bottleSwing;'
+        Export-LessonPath fganon '^        const bool targetHit = fg_dCcD_GObjInf_ChkTgHit.*?(?=^        if \(splitBall \? spent)'
+        '    } }'
+        Export-LessonPath fganon '^BOOL daFganon_Execute\(.*?^\}'
+    } | Set-Content "$out/rally.inc"
+    & $Compiler -std=c++20 -static -O2 -UNDEBUG -ffp-contract=off -DGABI_GAME_BUILD=1 -DGABI_T60=1 "-I$out" -Itests -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_blade.cpp tests/hybrid_orca.cpp tests/hybrid_rally.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Blade compilation failed' }
     & "./$out/check.exe"
     if ($LASTEXITCODE) { throw 'Blade checks failed' }
-    Write-Output 'PASS Hybrid blade vectors, registration, collision dispatch and receiver filters'
+    Write-Output 'PASS Hybrid blade vectors, collision dispatch, Orca lessons and Phantom Ganon rallies'
 } finally { Pop-Location }

@@ -269,7 +269,7 @@ static void ledge(LinkFixture* p) {
 }
 
 static void water(LinkFixture* p) {
-    for (int phase : {1, 2}) for (float incoming : {-38.f, -40.f, -60.f}) {
+    for (int stop : {0,1,3}) for (int phase : {1, 2}) for (float incoming : {-38.f, -40.f, -60.f}) {
         // A pool present only on the crossing sample. Waves set the
         // independent sea flag even when the water polygon is absent.
         const float y = phase == 1 ? 7 - incoming*.5f : 9 - incoming;
@@ -305,6 +305,11 @@ static void water(LinkFixture* p) {
             // Negate Y to use the independent lower-limit oracle.
             const double startY = depthY + 90;
             for (int n = 2; n <= 22; ++n) {
+                // Freeze at the first pair boundary after water entry.
+                if (n==phase+1) for (int i=0;i<stop*2;++i) {
+                    step(1+i%2);
+                    fork60::hit_clock::finishStep(true);
+                }
                 step((half + n) % 2 == 1 ? 1 : 2);
                 p->changes(false);
                 assert(entries == 1 && pillars == 1 && sounds == 1);

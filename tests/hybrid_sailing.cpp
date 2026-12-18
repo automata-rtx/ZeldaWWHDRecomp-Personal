@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <type_traits>
 #include "hybrid_checks.h"
+#include "../runtime/src/mods/traversal.h"
 #include "d/fork_hybrid.h"
 using f32=float; using s16=short; using s32=int; using u32=unsigned;
 using u8=unsigned char; using u16=unsigned short; using BOOL=int;
@@ -83,7 +84,22 @@ bool ship60_swiftFlag(bool x){return x;}
 float ship60_frameEndFrame(int,void*,int){return mast;}
 float ship60_endRate(int,void*,int){return 1;}
 bool ship60_passEnd(int,void*,int,float){return false;}
-#define PORT_SHIP(site,a,x) (x)
+// Run the normal-sail port handler against the same weather setter as Swift.
+using mods::traversal::follow_wind_angle;
+static bool automatic;
+static int autoWrites;
+bool auto_wind(){return automatic;}
+struct Cpu {};
+static Cpu cpu;
+static constexpr unsigned kShapeAngleY=0x32a,kTactWindSet=0x0257E490;
+static void dKyw_tact_wind_set(u32,u32);
+static u16 ld16(unsigned);
+void guest_call(Cpu*,unsigned addr,std::initializer_list<u32> args){
+    assert(addr==kTactWindSet && args.size()==2);
+    ++autoWrites;
+    dKyw_tact_wind_set(*args.begin(),args.begin()[1]);
+}
+#define PORT_SHIP(site,a,x) ((site)==0x0247E988 ? (ship_normal_sail_wind(&cpu,0), (x)) : (x))
 float cLib_addCalc(float*,float,float,float,float);
 // Map the direction chases back to the same vector seen by the ship.
 using WeatherVector=cXyz;
@@ -153,6 +169,7 @@ u64 key(float* p,int site){return uintptr_t(p)^site;}
 }
 using fopAc_ac_c=daShip_c;
 static daShip_c* boat;
+static u16 ld16(unsigned addr){assert(addr==kShapeAngleY);return boat->shape_angle.y;}
 static int sincosTable;
 struct ActorManagerSinCos {float sin,cos;};
 daShip_c* actorMngActor(unsigned){return boat;}
@@ -411,7 +428,9 @@ static void ramp(int order){
 // A fully deflected helm at speed 40 turns trunc(128 * 2.8) = 358.
 // Exactly 1/16 revolution still selects north. One unit beyond selects
 // north-east. Put the crossing strictly in the second half in either direction.
-static void swiftBoundary(bool late,int side,bool cross,bool enabled,bool press){
+static void swiftBoundary(bool late,int side,bool cross,bool enabled,bool press,bool follow=false){
+    automatic=follow;
+    autoWrites=0;
     daShip_c a;
     const int endYaw=4096+int(cross==(side>0));
     const int startYaw=endYaw-side*358;
@@ -442,11 +461,15 @@ static void swiftBoundary(bool late,int side,bool cross,bool enabled,bool press)
             late,side,cross,enabled,press,k+1,a.shape_angle.y,yaw,launches,sounds);
     }
     jump=false;
-    const int command=enabled && endYaw>4096 ? 0x2000 : 0x4000;
+    const int command=(enabled || follow) && endYaw>4096 ? 0x2000 : 0x4000;
+    const int expectedWrites=follow && !enabled ? 1+int(!press || late || cross) : 0;
+    hybridCheck("swift-wind",autoWrites==expectedWrites,
+        "auto=%d late=%d side=%d cross=%d swift=%d press=%d writes=%d expected=%d",
+        follow,late,side,cross,enabled,press,autoWrites,expectedWrites);
     const auto& w=weather.mWind;
     hybridCheck("swift-wind",saveWind.mWindX==0 && saveWind.mWindY==command &&
         w.mTactWindAngleX==0 && w.mTactWindAngleY==command && (w.mTactWindAngleFlags&1) &&
-        dKyw_get_tactwind_dir()==int(enabled),
+        dKyw_get_tactwind_dir()==int(enabled || follow),
         "late=%d side=%d cross=%d swift=%d press=%d yaw=%d saved=(%d,%d) tact=(%d,%d) flags=%x expected=(0,%d)",
         late,side,cross,enabled,press,endYaw,saveWind.mWindX,saveWind.mWindY,
         w.mTactWindAngleX,w.mTactWindAngleY,w.mTactWindAngleFlags,command);
@@ -508,6 +531,10 @@ int main(){
         swiftBoundary(late,side,false,true,true);
         swiftBoundary(late,side,true,false,true);
         swiftBoundary(late,side,true,true,false);
+        swiftBoundary(late,side,true,false,true,true);
+        swiftBoundary(late,side,false,false,true,true);
+        swiftBoundary(late,side,true,false,false,true);
+        swiftBoundary(late,side,true,true,true,true);
     }
     return hybridResults();
 }

@@ -15,6 +15,7 @@
 
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
+u32 wwhd_fork_hit_stop_steps;
 static unsigned mode;
 extern "C" void ppc_trap(Cpu*, uint32_t) { std::abort(); }
 static std::unordered_map<u32, u32> latches;

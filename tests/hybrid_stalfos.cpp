@@ -5,12 +5,14 @@
 #include <unordered_map>
 static bool fullPose;
 #include "actor.inc"
+#include "hybrid_st_pause.h"
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*, size_t, unsigned long, unsigned long);
 extern "C" __declspec(dllimport) unsigned __stdcall SetErrorMode(unsigned);
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"line %d, step %u: %s\n",__LINE__,t60_step_counter(),#x); std::exit(1); } } while (0)
 void ppc_trap(Cpu*, u32) { std::abort(); }
 void gmem_stack_fresh(u32 ea,u32 n,u32) { std::memset(PPC_MEM_BASE+ea,0,n); }
-extern "C" void wwhd_t60_whole_picture(u32) {}
+static unsigned marked;
+extern "C" void wwhd_t60_whole_picture(u32) { ++marked; }
 extern "C" void wwhd_t60py_swap_begin() {}
 extern "C" void wwhd_t60py_swap_end() {}
 extern "C" int wwhd_t60_pic_on() { return 1; }
@@ -314,6 +316,7 @@ int main(int argc, char** argv) {
         CHECK(a->current.pos.z == i*6+3 && a->current.pos.y == 0);
         CHECK(a->mFrameCounter == unsigned(i) && a->mTimers[0] == 1000-i);
         CHECK(submitted == (i < 4 ? 0u : 7u));
+        if (i==2 || i==4) skipPair();
         phase(true);
         wwhd_t60_dt = .5f;
         a->old.pos.copy(a->current.pos);
@@ -323,7 +326,7 @@ int main(int argc, char** argv) {
         CHECK(a->mFrameCounter == unsigned(i+1) && a->mTimers[0] == 999-i);
         CHECK(a->mNoHitTimer == std::max(3-i,0) && t60::dt() == .5f);
     }
-    CHECK(pictures == 79);
+    CHECK(!pictures && !marked);
     // Independent move-first sums. All expected values are exact dyadics.
     for (int frame : {8,9,21,22,43,44,53,54}) {
         setup();
@@ -436,6 +439,18 @@ int main(int argc, char** argv) {
     CHECK(!hybrid::closing(a) && !fork60::stalfos::registered(gabi::ea(a),43));
     setup(); mid(); phase(false); phase(true);
     CHECK(!hybrid::closing(a) && !fork60::stalfos::registered(gabi::ea(a),42));
+    for (bool replacement : {false,true}) {
+        setup(); mid();
+        skipPair(replacement ? Gap::Menu : Gap::MissedLive);
+        if (replacement) ++a->mBsPcId;
+        phase(true);
+        CHECK(!hybrid::closing(a) && !hybrid::published(a));
+        a->current.pos.z=100;
+        wwhd_t60_dt=.5f;
+        CHECK(daSt_Execute(a) && a->current.pos.z==106);
+        phase(false); submitted=0; mid(); CHECK(a->current.pos.z==109 && submitted==7);
+        closeWalk(); CHECK(a->current.pos.z==112);
+    }
     for (int i=0;i<10;++i) {
         setup();
         switch(i) {

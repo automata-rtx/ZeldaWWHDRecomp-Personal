@@ -51,6 +51,9 @@ int ftoi(float f) { return int(f); }
 } // namespace gabi
 #define GABI_GAME_BUILD 1
 #include "d/fork_hybrid.h"
+#include "d/fork_hit_clock.h"
+u32 wwhd_fork_hit_stop_steps;
+constexpr u32 fopAcStts_NOPAUSE_e=0x20000;
 float wwhd_t60_dt;
 u32 wwhd_t60_steps, wwhd_t60_first, wwhd_t60_tick30, wwhd_t60_stepk, wwhd_t60_step_counter;
 unsigned mode;
@@ -701,6 +704,111 @@ void pickups() {
     itemGetCallBack(&expiry,nullptr,&link,nullptr);
     assert(w.cylinders == 1 && w.deletes == 1 && !w.grants);
 }
+void pickupRateChanges() {
+    using namespace fork60::pickup;
+    Actor flight;
+    boomerang=&flight;
+    for (int n : {1,2,4}) for (bool enter : {true,false})
+    for (int kind : {0,1,2}) for (int cancel : {0,1,2,3,4}) {
+        w={};
+        latches.clear();
+        daItem_c a;
+        a.mType=1;
+        a.mCollideSwitchNo=8;
+        const int oldN=enter?n:2, newN=enter?2:n;
+        const int oldMode=enter?int(n==1):1, newMode=enter?1:int(n==1);
+        for (int k=1;k<=oldN;++k) step(a,k,oldMode,oldN);
+        assert(a.mCyl.center.z==a.current.pos.z);
+        // Last Move before the rate change. No subsequent attack.
+        if (kind!=1) contact(a,link,Sword);
+        if (kind!=0) contact(a,flight,Boomerang);
+        if (cancel==1) ++a.mBsPcId;
+        if (cancel==2) { ++link.mBsPcId; ++flight.mBsPcId; }
+        if (cancel==3) w.enabled=false;
+        if (cancel==4) a.actor_status=fopAcStts_HOOK_CARRY_e;
+        flight.current.pos.z=32;
+        for (int k=1;k<=newN;++k) step(a,k,newMode,newN);
+        assert(!a.mCyl.hit);
+        assert(a.checkFlag(a.FLAG_BOOMERANG)==(!cancel && kind==1));
+        if (!cancel && kind==1) {
+            assert(!w.grants && a.current.pos.z==32);
+            itemGetCallBack(&a,nullptr,&link,nullptr);
+        }
+        assert(w.grants==!cancel && w.saves==!cancel && w.pickups==!cancel);
+        w.enabled=true;
+        a.actor_status=0;
+        for (int k=1;k<=2;++k) step(a,k);
+        assert(w.grants==!cancel && w.saves==!cancel);
+    }
+    boomerang=nullptr;
+}
+void pausedPickups() {
+    using namespace fork60::pickup;
+    Actor flight;
+    boomerang=&flight;
+    enum Gap { Stop, Menu, LiveSkip, NoPause, Reuse, Cancel };
+    for (auto gap : {Stop,Menu,LiveSkip,NoPause,Reuse,Cancel})
+    for (int route : {0,1,2,3}) for (auto slot : {Sword,Boomerang}) {
+        w={};
+        latches.clear();
+        daItem_c a;
+        a.mType=1;
+        a.mCollideSwitchNo=8;
+        if (gap==NoPause) a.actor_status=fopAcStts_NOPAUSE_e;
+        if (route==2) step(a,1,1,1);
+        else { step(a,1); step(a,2); }
+        const int age=a.m_get_timer;
+        contact(a,slot==Sword?link:flight,slot);
+        for (int i=0;i<(gap==Menu?18:4);++i) {
+            ++wwhd_t60_step_counter;
+            wwhd_t60_steps=(route==1 || route==2)?1:2;
+            wwhd_t60_stepk=1+i%wwhd_t60_steps;
+            wwhd_t60_tick30=wwhd_t60_stepk==wwhd_t60_steps;
+            wwhd_t60_first=wwhd_t60_stepk==1;
+            if (gap==Menu) fork60::hit_clock::noteActorPause();
+            fork60::hit_clock::finishStep(gap!=Menu && (gap!=LiveSkip || i!=1));
+            assert(!registered(gabi::ea(&a),a.mBsPcId));
+        }
+        if (gap==Reuse) ++a.mBsPcId;
+        if (gap==Cancel) w.enabled=false;
+        const int n=route==1?1:route==3?4:2;
+        const bool valid=gap==Stop || gap==Menu;
+        for (int k=1;k<=n;++k) step(a,k,n!=4,n);
+        assert(a.m_get_timer==age+1);
+        assert(!a.mCyl.hit && a.checkFlag(a.FLAG_BOOMERANG)==(valid && slot==Boomerang));
+        if (valid && slot==Boomerang) itemGetCallBack(&a,nullptr,&link,nullptr);
+        assert(w.grants==valid && w.saves==valid && w.pickups==valid);
+        w.enabled=true;
+        step(a,1); step(a,2);
+        assert(w.grants==valid && w.saves==valid && w.pickups==valid);
+        if (!valid) {
+            contact(a,link,Sword);
+            step(a,1);
+            assert(w.grants==1 && w.saves==1);
+        }
+    }
+    // An exempt item gets real turns during the freeze. A rejected
+    // attack cannot become collectible when the live stamp catches up.
+    for (bool cancel : {false,true}) for (int half : {1,2}) {
+        w={};
+        latches.clear();
+        daItem_c a;
+        a.mType=1;
+        a.mCollideSwitchNo=8;
+        a.actor_status=fopAcStts_NOPAUSE_e;
+        step(a,1);
+        if (half==2) step(a,2);
+        contact(a,link,Sword);
+        for (int k=0;k<5;++k) {
+            if (k<3) fork60::hit_clock::noteActorPause();
+            fork60::hit_clock::finishStep(false);
+            w.enabled=!cancel || k!=0;
+            step(a,1+(half+k)%2);
+            assert(w.grants==!cancel && w.saves==!cancel && w.pickups==!cancel);
+        }
+    }
+    boomerang=nullptr;
+}
 void competition() {
     using namespace fork60::pickup;
     Actor flight;
@@ -1082,6 +1190,8 @@ int main() {
     }
     drops();
     pickups();
+    pickupRateChanges();
+    pausedPickups();
     competition();
     ownershipChanges();
     scriptedRewards();

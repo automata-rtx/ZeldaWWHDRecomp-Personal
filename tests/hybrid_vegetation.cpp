@@ -17,6 +17,7 @@ void ppc_trap(Cpu*, uint32_t) { std::abort(); }
 unsigned mode = 1;
 extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" int wwhd_t60_held(unsigned) { return 0; }
+extern "C" { unsigned wwhd_fork_hit_stop_steps=0; }
 unsigned wwhd_t60_steps=2, wwhd_t60_first=1, wwhd_t60_tick30=0, wwhd_t60_step_counter=12;
 float wwhd_t60_dt=.5f;
 #include "hybrid_plant_draw.h"

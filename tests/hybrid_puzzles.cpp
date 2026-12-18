@@ -1,14 +1,17 @@
 // FORK: host fixture for the puzzle execute paths and the real whole-step guard.
 #include <cstdlib>
+#include <unordered_map>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
 #include <type_traits>
+#include <cstring>
 #define CHECK(expr) do { if (!(expr)) { \
     std::fprintf(stderr,"%s:%d frame %u: %s\n",__FILE__,__LINE__,frame,#expr); std::exit(1); \
 } } while (0)
 using u8 = uint8_t;
+using s8 = int8_t;
 using s16 = int16_t;
 using u16 = uint16_t;
 using s32 = int32_t;
@@ -25,21 +28,26 @@ struct cXyz {
     cXyz operator-(cXyz b) const { return {x-b.x, y-b.y, z-b.z}; }
 };
 static u32 frame, mode, nextId = 10;
-struct Place { cXyz pos{}; int roomNo = 4; };
+struct Place { cXyz pos{}; int roomNo = 4; struct { s16 y{}; } angle{}; };
 struct fopAc_ac_c {
     u32 mBsPcId = ++nextId;
+    int mProfName = 0xa8;
+    u32 mParameters = 0x0dff17ff;
     Place home, current, old;
     struct {
         bool accept = false;
-        bool checkCommandDemoAccrpt() { return accept; }
+        int mCommand = 0, mCondition = 0;
+        bool checkCommandDemoAccrpt() { return accept || mCommand == 2; }
         void onCondition(int) {}
     } eventInfo;
 } player;
+static fopAc_ac_c* requester;
 
 namespace gabi {
-template<class T> struct Local { T v{}; T* get() { return &v; } };
+template<class T> struct Local { T v{}; T* get() { return &v; } T* operator->() { return &v; } T& operator*() { return v; } };
 template<class F> struct ptmf;
 template<class T> T load(u32);
+template<> u32 load<u32>(u32);
 template<class T> T* at(u32 a) {
     static u32 words[5]{}, id = 22;
     static float vy;
@@ -49,11 +57,16 @@ template<class T> T* at(u32 a) {
         if (a >= 0x1300 && a < 0x1314) return &words[(a-0x1300)/4];
     }
     if constexpr (std::is_same_v<T,float>) if (a == 0x1340) return &vy;
+    if constexpr (std::is_same_v<T,float>) if (a == 0x1000) return &player.current.pos.x;
     if constexpr (std::is_same_v<T,cXyz>) if (a == 0x2314) return &player.current.pos;
-    if constexpr (std::is_same_v<T,fopAc_ac_c>) if (a == 0x2000) return &player;
+    if constexpr (std::is_same_v<T,fopAc_ac_c>) {
+        if (a == 0x2000) return &player;
+        if (a == 0x1000) return requester;
+        if (!a) return nullptr;
+    }
     CHECK(false);
 }
-u32 ea(const void*) { return 0x1000; }
+u32 ea(const void* a) { return a == &player ? 0x2000 : 0x1000; }
 u32 guest_addr(const char*) { return 17; }
 float fadds_ppc(float a,float b) { return a+b; }
 float fmuls_ppc(float a,float b) { return a*b; }
@@ -68,7 +81,13 @@ extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" void wwhd_t60py_swap_begin() {}
 extern "C" void wwhd_t60py_swap_end() {}
 extern "C" void wwhd_t60_whole_picture(u32) {}
-extern "C" void wwhd_t60_latch_set(u32,u32) {}
+static std::unordered_map<u32,u32> latches;
+extern "C" void wwhd_t60_latch_set(u32 k,u32 v) { latches[k]=v; }
+extern "C" int wwhd_t60_latch_pending(u32 k,u32 v) {
+    if (latches.contains(k) && latches[k]==v) return 1;
+    latches.erase(k);
+    return 0;
+}
 extern "C" int wwhd_t60_pic_on() { return 0; }
 extern "C" void wwhd_t60_pic_record(u32,const void*,int,const float*,
     void (*)(u32,const void*,const float*,int), void (*)(u32,const void*,float*)) { CHECK(false); }
@@ -199,14 +218,13 @@ struct daTag_Event_c : fopAc_ac_c {
     int mEventIdx = 9, mHuntTimer{}, mBkType{};
     u32 mArrivalDelay{};
     cXyz scale{0.125f,0.125f,1};
-    int getEventNo() { return 13; }
-    int getSwbit() { return 23; }
+    u8 getEventNo(), getSwbit();
     int cancelShutter() { return 0; }
     void actionArrival() { CHECK(false); }
     void actionSpeArrival() { CHECK(false); }
-    void actionSpeReady() { CHECK(false); }
-    void actionMjReady() { CHECK(false); }
-    void actionSpeEvent() { CHECK(false); }
+    int actionSpeReady();
+    int actionMjReady();
+    void actionSpeEvent() {}
     void actionEvent() {}
     void demoInitProc() { ++logbook.demos; }
     int huntBlocked(), actionHunt(), actionMjHunt(), actionSpeHunt(), actionReady(), actionHunt2();
@@ -219,8 +237,10 @@ struct Game {
 Game* TagEvent_game(u32) { return &game; }
 int daTag_getBk(int) { return 0; }
 static bool queueFull;
-int TagEvent_orderOtherEventId(daTag_Event_c*,int idx,u32 num,int,int,int) {
+static int (*enqueue)(daTag_Event_c*,int,u32);
+int TagEvent_orderOtherEventId(daTag_Event_c* tag,int idx,u32 num,int,int,int) {
     CHECK(idx == 9 && (num == 13 || num == 255)); ++logbook.orders;
+    if (enqueue) return enqueue(tag,idx,num);
     return !queueFull;
 }
 int TagEvent_getEventIdx(u32,u32,u32) { return 9; }
@@ -229,10 +249,12 @@ namespace TagEvent {
 using gabi::Local;
 u32 play() { return 4; }
 void eventFlag() {}
+void onEventBit(u32 bit) { CHECK(bit == 0x2740); ++logbook.changes; }
 bool isSwitch(daTag_Event_c* a,int bit) { return dComIfGs_isSwitch(bit,a->current.roomNo); }
 void onSwitch(daTag_Event_c* a,int bit) { dComIfGs_onSwitch(bit,a->current.roomNo); }
 }
 #include "puzzles.inc"
+#include "hybrid_puzzles_contacts.h"
 
 static void crestChecks(int phase) {
     constexpr int songs[] = {0,1,5,2,3,4};
@@ -544,7 +566,8 @@ static void controls() {
         }
     }
 }
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1],"actors")) return contactChecks(argv[1]);
     for (int phase : {0,1}) {
         crestChecks(phase);
         tags(phase);

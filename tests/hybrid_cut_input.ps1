@@ -17,8 +17,20 @@ try {
         $part[0].Value
     }
     & {
+        'namespace dScnPly { enum { MODE_GAME = 1 }; }'
+        'struct SceneState { int mMode; };'
+        'static void reserveSteps(SceneState* i_this) {'
+        Export-CutPath d/d_s_play '^    if \(fork60::mode\(\) == 1 && i_this->mMode == dScnPly::MODE_GAME\)\s+wwhd_t60_world60 = 1;(?=\s*#endif\s+if \(!dScnPly_fopOvlpM_IsPeek)'
+        '}'
         (Export-CutPath J3DAnimation '^s32 J3DFrameCtrl::checkPass\(.*?^\}') -replace 'J3DFrameCtrl::','Playback::'
         (Export-CutPath d/d_s_play '^s8 dScnPly::dScnPly_ply_c::calcPauseTimer\(.*?^\}') -replace 'dScnPly::dScnPly_ply_c::',''
+        'static bool menu,overlay;'
+        'static bool dMenu_flag(){ return menu; }'
+        'static bool fopAc_t60_isPause(){ return overlay; }'
+        'struct PausedActor { unsigned mBsPcId; };'
+        'static bool actorPause(unsigned id){ PausedActor a{id}; auto* actor=&a; const bool ret=true;'
+        Export-CutPath f_op/f_op_actor '^        if \(dMenu_flag\(\) \|\| fopAc_t60_isPause\(\)\) \{.*?^        \}'
+        'return false; }'
         'static void finishPhysicalStep() {'
         Export-CutPath f_ap/f_ap_game '^    if \(fork60::mode\(\) == 1\).*?t60_step_counter_advance\(\);'
         '}'

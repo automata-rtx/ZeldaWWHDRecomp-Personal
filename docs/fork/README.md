@@ -17,6 +17,7 @@ Accept a changed outcome only when a more precise interaction explains it.
 | [3× bloom](bloom.md) | **Graphics → Effects → 3x bloom resolution**. Bloom strength is separate. |
 | [Movement and camera](hfr-play-issues.md) | **Graphics → Frame rate**. Select true logic for the running pose and free camera switches. |
 | [Hybrid 60 Hz](hybrid-60.md) | **F1 → Graphics → Frame rate → Hybrid 60 Hz (experimental)**. Choose an output cap. Uncheck to restore your previous rate. |
+| [Hybrid boss fights](hybrid-bosses.md) | Encounter coverage, remaining 30 Hz decisions and playtest checklist. |
 | [Hybrid camera](hfr-play-issues.md#right-stick-timing) | **Controls → Camera → Direct right-stick camera** defaults on in Hybrid. Other modes keep their own setting. |
 | [Stick timing](hfr-play-issues.md#right-stick-timing) | Free camera and aiming use elapsed time in true-logic play. No sensitivity change is needed when switching rates. |
 | [Sky, waves and camera release](hfr-sky-sea.md) | Enabled by default. Hybrid bypasses unchanged-draw replay. Disable replay for comparisons in other modes. |

@@ -42,6 +42,7 @@ static void phase(bool closing) {
     wwhd_t60_tick30 = closing;
     wwhd_t60_first = !closing;
 }
+extern "C" { unsigned wwhd_fork_hit_stop_steps=0; }
 #include "hybrid_collision_dispatch.h"
 
 static void stoppedDispatch() {
@@ -154,6 +155,12 @@ int main() {
             fork60::stalfos::intact(0x39000,34);
             auto* rope=collider(0x3a478,0x3a43c,0x3a000,35,0x5b);
             auto* otherRope=collider(0x3a5a8,0x3a43c,0x3a000,35,0x5b);
+            constexpr unsigned span=0x19000, left=span+0x5a8+3*0x680+0x3a4;
+            auto* bridge=collider(left,span+0x14aa8,span,36,0x59);
+            assert(!first.allow(bridge));
+            fork60::rope::markBridge(left,36);
+            assert(crosses(first,bridge,50));
+            if (accepted) first.accepted();
             assert(first.allow(bone) && !first.allow(rope));
             fork60::rope::mark(0x3a000,35,3);
             assert(crosses(first,rope,50));
@@ -169,6 +176,7 @@ int main() {
             gabi::store<float>(base+0x124,200+shaft);
             mark(base,Continue);
             Sweep last(at);
+            assert(crosses(last,bridge,120)==!accepted && !crosses(last,bridge,50));
             assert(crosses(last,rope,120)==!accepted);
             assert(crosses(last,otherRope,120) && !crosses(last,otherRope,50));
             assert(!crosses(last,strike,99)); // would hit on the long chord

@@ -1,6 +1,7 @@
 // Real game-side shield, status and hit-vector methods. The decomp's
 // dCcS and actor units use different names for the same guest layouts.
 #pragma once
+#include "d/fork_boss_guard.h"
 namespace shieldFixture {
 using cCcD_Obj = dCcD_GObjInf;
 using cCcD_Stts = dCcD_Stts;

@@ -4,21 +4,62 @@
 
 Fixture passes cover the named contracts. Projectile original and legacy scheduling, lift endpoint arithmetic, and whole-step bridge and sand checks are compatibility evidence. Source review flags and synthetic reproductions leave live behavior unresolved.
 
+A fixture using `hybrid_checks.h` fails on an empty report or more than 32 groups. Overflow names the first unrecorded group. Check the process exit status even when every printed group passed.
+
+For [bosses](../docs/fork/hybrid-bosses.md), run `tools/fork/hybrid-check.ps1`. The `hybrid_boss_*` fixtures cover specific interactions. The forest, tower, sand, king, mini, wizard, Darknut, skull and phantom fixtures exercise movement and reactions. Check the active and interrupted path, both phases of protection and one decision per pair. Compare midpoint and endpoint against independent geometry or integration. Test both directions of a hit, including the effect on the next action.
+
+`hybrid_actor_gate.h` checks scheduler dispatch. A dispatched profile can still skip movement inside its execute function. The actor fixtures must establish which branches execute. `hybrid_boss_contacts.h` runs the real server with controlled geometry, including part replacement, veto, an ending swing, hammer, a curved miss and a projectile stopped by terrain. The trap fixture tests native cylinder and shield paths. None of these isolated checks demonstrates an entire fight.
+
+## Door and presentation regressions
+
+These fixtures run under `tools/fork/hybrid-check.ps1`. Each can also run directly from `tests/`.
+
+- [hybrid_arrival.ps1](hybrid_arrival.ps1) runs the original player start selection and floor-exit branch with controlled event, geometry and transfer services. Both Dragon Roost entries must survive a delayed handoff and allow a fresh return. Removing the handoff must expose a premature transfer.
+- [hybrid_enemy_flash.ps1](hybrid_enemy_flash.ps1) checks that idle and moving enemies retain the latest light through the next picture. A draw-only change still rolls back. Check hit feedback separately.
+- [hybrid_valoo.ps1](hybrid_valoo.ps1) drives synthetic joint motion through the actor and runtime submission paths at six display rates. Check both bodies, a separately moving tail, play counts, address reuse and a deliberately stale midpoint.
+
+The fixtures cannot show which event fired in a particular save or what the GPU presented. See the [playtest notes](../docs/fork/hybrid-60.md#arrival-and-animation-checks).
+
+## Gameplay clock and contact boundaries
+
+- `hybrid_cut_input` extracts the scene reservation before the early return, the real timer, actor pause branch and step completion. Exercise live pairs through hit stop and separately force a missing reservation. Count sound, motion, attack time and freeze duration. Several paused actors must cost only one frozen step. `hybrid_environment` also checks initialized and incomplete scenes, alternate modes and camera versus held rider dispatch.
+- `hybrid_puzzles` follows the blade trap through patrol, chase, obstruction and recoil. `hybrid_trap_damage` follows a separate controlled crossing through the collision server and Link's response. Check protection and the first eligible re-entry on each phase.
+- `hybrid_bridge` and `hybrid_lilypad` exercise the actor updates with synthetic geometry. `hybrid_deform` checks independent rider histories through the background server. `hybrid_collapsing` tests switch edges, loss of support and registration failures. The older whole-step fixture alone cannot show midpoint motion.
+- `hybrid_bridge` verifies the actual rope submissions. `hybrid_blade` and `hybrid_projectile_flight` check that the collision readers use those exact cylinder addresses. An unregistered rope keeps its full sweep. Independently cuttable sides cannot consume one another’s hits.
+- `hybrid_passengers` checks the damage-reaction and carried-object readers, lift identity, brief contact, stale ground and a live bridge. `hybrid_clock_test` requests 64 riders with duplicates and checks release and reset. `hybrid_pickup_audio` tests rejected stage requests before acceptance.
+- `hybrid_walk_input` covers stroke reversal, held boarding input and thaw. `hybrid_link_contacts` covers dive entry. `hybrid_water` checks the whirlpool endpoint and both orders of landing and relaunch. The ship owns ride history across isolated game units. Check the exported reader before relying on a single-unit fixture.
+- `hybrid_enemies` and `hybrid_blade` check the end of dodge protection, delayed shield poses and sword contact with an incoming ball. `hybrid_projectile_flight` and `hybrid_boko_drops` exercise narrow water, blocked shots, paused contacts and pickup handoff. Include a live skipped step and actor reuse to reject stale responses.
+- `hybrid_npc_walk`, `hybrid_companions` and `hybrid_body_contact` exercise terminal path nodes, boarding after a floor snap and closing separation. `hybrid_puzzles` checks tag cancellation, brief slab landings and blade crossings in both execution orders.
+
+## Interruption checks
+
+Earlier tests could advance clocks together, exercise only adjacent updates or replace the ice routine. They missed lost decisions, a second contact without extra damage and paused movement spending a second full step. Run the full suite for encounter coverage.
+
+`hybrid_interruptions.ps1` drives the production pause clock and pairing helpers against an independent count of live turns. It combines hit stop, menu reports, overlapping pauses and render visits. Two negative controls deliberately age a freeze or defeat the replacement test. Both must fail in the expected group.
+
+`hybrid_boss_contacts.h` exercises the collision server after a previous pause and across a pause between samples. Mixing raw and active step numbers used to lose finishing sword hits. Check that a boss arm cannot deal the same damage twice and that arrows and boomerangs resume at their midpoint. A moving part behind the projectile must miss. Keep the veto, cancellation, live omission and process replacement controls.
+
+The actor fixtures cover the consequences. `hybrid_tower_actors` skips a closing turn after an accepted hit. `hybrid_boss_flower` varies the rider order, cancellation and replacement. `hybrid_sand_physics` permutes the parent and two Poes at reformation. `hybrid_wizard` runs the shared ice service and counts external calls. `hybrid_stalfos` and `hybrid_st_parts` check guard and spin delivery through a pause. Engine services and geometry remain controlled.
+
 ## Transition and contact regressions
 
 Run `pwsh -File tools/fork/hybrid-regressions.ps1` from the parent repo. It rebuilds the affected offline fixtures. The full `hybrid-check.ps1` includes this run. Both require the decomp checkout. Neither starts the game. Run only one copy of each fixture at a time because the compiler replaces its executable in a shared build directory.
 
-The table records gaps found at parent `9ba43698`, decomp `5be8f4d6`. Each row names a test that requires correct behavior even while the bug is open. Failure counts include repeated samples after the first divergence. They do not measure gameplay frequency.
+The table includes the original gaps from parent `9ba43698`, decomp `5be8f4d6`, and later interruption cases. Each row names a test that requires correct behavior even while the bug is open. Failure counts include repeated samples after the first divergence. They do not measure gameplay frequency.
 
 | Check | What the previous fixture missed | Required evidence |
 |---|---|---|
+| `pause-clock` | A paused turn could age active time. | Check each source, duplicate reports, overlap and a live omission. |
+| `actor-resume` | Pairing only consecutive raw steps discarded unfinished motion. | Exercise seven owners including Link. Reject a missed live step and replacement at the same address. |
+| `pause-duration` | A late Bokoblin hit lost half a step of cooldown across a pause. | Compare both starting phases and every active turn for Bokoblin, Phantom and Ganondorf timers. Reject a stale Bokoblin phase. |
+| `paused-flight` | A detached bone moved too far after a freeze. | Check midpoint, endpoint, speed and subsequent active flight against the original arc. Reject reused and stale history. |
 | `hop-launch` | Installing an airborne procedure skipped the side-hop initializer. | Start moving under lock-on, then dodge either way on either half. Keep the ground travel already spent. Check launch, XYZ and speed against the gravity-before-movement arc. |
 | `dodge-input` | The held movement entry covered sword input only. | Tap or hold A while entering a strafe. Check a single eligible dodge and no delayed duplicate. Include disabled input, other prompts and an already-held button. |
-| `thrust-thaw` | The cut fixture resumed with two half steps even when the scene resumes with one full step. | Request hit stop in either half. Check elapsed attack time, travel, speed and sound through pause, thaw and return to split play. Compare with an uninterrupted thrust. |
+| `thrust-thaw` | The old fixture assumed an uninterrupted pair and missed the single-step handoff. | Request hit stop in either half. Check elapsed attack time, travel, speed and sound through pause, thaw and return to split play. Compare with an uninterrupted thrust. |
 | `sword-handoff` | The slower receiver always had an active closing sweep. | Follow the last active half through blade registration, collision, Orca's guard and lesson progress. Include a miss and reject duplicate credit. |
 | `arrow-water` | Expecting zero registrations on water entry hid earlier hits. The switch fixture supplied its own hit. | Clip at the water surface. Check a joint and an arrow switch before entry, a wrong switch type, a miss, a dry path and targets beyond the surface. Check both hit delivery and the resulting impact or splash. |
 | `arrow-rebound` | Only a first-half stone hit exercised the return path. | Strike on either side of the half-step boundary. Check the stopped position, first return sweep, velocity, spin and single effect through subsequent travel. |
-| `head-damage` | A fixed health subtraction bypassed attack classification on detached Stalfos heads. | A landed jump cut retains its own damage if Link starts a spin before the read. Check a miss, protection and a separate spin contact. |
+| `head-damage` | A fixed health subtraction bypassed attack classification on detached Stalfos heads. | A landed jump cut retains its own damage if Link starts a spin before the read. Check a miss, protection and a separate spin contact. Skip the reader on the first vulnerable hit. Reject retirement, a different attacker and an intervening skull decision. |
 | `upper-landing` | The simulated floor counted equality as penetration. | Use the game's strict ground check, derive first contact from the move-before-gravity arc and follow the Stalfos upper body through landing and recovery. |
 | `rope-hint` | Rope damage and retirement never exercised a replacement cut at timer expiry. | Cut before, at and after expiry. Check register `0xA507`, the type-6 hint decision and request count. Include weak hits, saturation and the final break. |
 | `swift-wind` | The Swift Sail setter did nothing in the fixture. | Turn across a wind-sector boundary in either direction and jump on either half. Check the saved heading and the next weather update. Include no jump, no crossing and ordinary sail. |

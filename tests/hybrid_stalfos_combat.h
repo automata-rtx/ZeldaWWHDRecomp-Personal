@@ -134,11 +134,11 @@ static void combatChecks(const char* control) {
         const int duration=strong?4:10;
         if(close) { actorStep(false); scene().ChkAtTg(); }
         for(int i=0;i<=duration+2;i++) {
-            // Hit stop skips actor execution, including the guest countdown,
-            // while the physical step counter advances through whole pairs.
-            if (i==(close?3:2)) {
-                wwhd_t60_step_counter+=2*stopped;
-                if (stopped && !std::strcmp(control,"count-stop")) --a->mNoHitTimer;
+            // Stop after contact, during protection and after the first
+            // eligible retry. Only the closing actor turns debit the timer.
+            if (stopped && (i==1 || i==3 || i==duration+1)) {
+                for (int j=0; j<stopped; ++j) skipPair(Gap::HitStop);
+                if (i==3 && !std::strcmp(control,"count-stop")) --a->mNoHitTimer;
             }
             bool closing=close!=bool(i&1);
             actorStep(closing);
@@ -197,7 +197,9 @@ static void combatChecks(const char* control) {
     }
     // Windup, active swings, recovery. The active sphere accepts an
     // unguarded hit or guard once. A rejection leaves the second try.
-    for(int b : {1,2,6,7,100,101}) for(int variant=0;variant<5;variant++) {
+    for(int b : {1,2,6,7,100,101}) for(int variant=0;variant<5;variant++)
+    for(Gap gap : {Gap::None,Gap::Menu,Gap::HitStop,Gap::MissedLive}) {
+        if (gap!=Gap::None && variant!=1 && variant!=2) continue;
         initializeCombat();
         a->mActionState=ST_ACTION_FIGHT;
         a->mFightBehavior=b;
@@ -213,17 +215,26 @@ static void combatChecks(const char* control) {
         CHECK(strikes==unsigned(active && variant<2));
         held=0;
         reject=false;
+        // Same shield and mace on both Moves. A menu or hit stop preserves
+        // a spent swing. Missing a live interval retires it.
+        skipPair(gap);
         actorStep(true);
+        const bool fresh=gap==Gap::MissedLive;
+        if (active) CHECK(bool(wwhd_t60_latch_pending(gabi::ea(&a->mWeaponSph)+5,t60_step_counter()))==!fresh);
         if(!std::strcmp(control,"repeat-guard") && guard) tags.erase(gabi::ea(&a->mWeaponSph)+5);
         addGuard(80);
         scene().ChkAtTg();
-        CHECK(strikes==unsigned(active) && blocks==unsigned(active && guard));
+        const unsigned expected=active ? 1+unsigned(guard && fresh) : 0;
+        CHECK(strikes==expected && blocks==unsigned(guard)*expected);
         CHECK(wounds==(active && !guard?2u:0u));
         if(active) {
             CHECK(a->mAtStarted==1);
             actorStep(false);
             CHECK(a->mWeaponSph.mSph.mRadius==50 && a->mWeaponSph.mSph.mCenter.x==30);
+            // The next tagged attack must reach the same guard again.
+            if (guard) addGuard(30);
             scene().ChkAtTg();
+            if (guard) CHECK(strikes==expected+1 && blocks==expected+1 && !wounds);
             actorStep(true);
             CHECK(a->mWeaponSph.mGObjAt.mVec.x==-50);
         }

@@ -41,6 +41,11 @@ try {
         'void pathMove() { speedF = 2;'
         Get-NpcWalkCode 'd/actor/d_a_npc_btsw2.cpp' '    if (hybridNpc::previewActor' '    gabi::Local<cXyz> remaining;'
         '    ++arrivals; }'
+        Get-NpcWalkCode 'd/actor/d_a_npc_mn_exec.cpp' 'void daNpcMn_c::executeWalk()' '/* 0229F2B0 */' |
+            ForEach-Object { $_.Replace('daNpcMn_c::','') }
+        'void mnClose() { auto* walk = hybridNpc::decide(this); executeWalk();'
+        Get-NpcWalkCode 'd/actor/d_a_npc_mn_exec.cpp' '    if (mBckIdx == BCK_WALK)' '    gabi::Local<cXyz> center;'
+        '}'
     } | Set-Content "$out/npc_branches.inc" -Encoding utf8
     foreach ($name in 'kk1_b','yw1','p2_exec','tc') {
         $file = "d/actor/d_a_npc_$name.cpp"
@@ -68,6 +73,17 @@ try {
             }
         } | Set-Content "$out/$name.inc" -Encoding utf8
     }
+    # Check guest types without the member pointer tables lowered by the game build.
+    & {
+        $file = 'd/actor/d_a_npc_mn_exec.cpp'
+        Get-NpcWalkCode $file '#include' 'static MnExecuteInit'
+        Get-NpcWalkCode $file 'bool daNpcMn_c::_execute()' '    const auto* walk = hybridNpc::decide(this);'
+        '    return true; }'
+    } | Set-Content "$out/manny.cpp" -Encoding utf8
+    & $Compiler -std=c++20 -ffp-contract=off -DGABI_GAME_BUILD=1 -DGABI_T60=1 `
+        -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include -isystem runtime/include `
+        -fsyntax-only "$out/manny.cpp"
+    if ($LASTEXITCODE) { throw 'Manny syntax check failed' }
     & $Compiler -std=c++20 -static -Wall -Wextra -Werror -ffp-contract=off "-I$out" `
         -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include `
         tests/hybrid_npc_walk.cpp -o "$out/check.exe"

@@ -67,6 +67,234 @@ static bool arrowContact(Target& target,fopAc_ac_c& owner) {
     return true;
 }
 
+// A body shield consumes a normal arrow on either Move. Use the real
+// receiver filter, contact callback and procedure latch. Only the shield
+// classification from dCcS::SetAtTgGObjInf is supplied by the fixture.
+static void shieldRebounds() {
+    for (int half : {1,2}) for (unsigned next : {2u,1u,4u}) {
+        reset();
+        player={};
+        player.profile=0xbf;
+        player.jntHit=10;
+        Status shot{{&arrow},arrow.mBsPcId},victim{{&player},player.id};
+        arrow.mAtCps.mStts.ptr=&shot;
+        arrow.mAtCps.mObjAt.mType=AT_TYPE_NORMAL_ARROW;
+        Target guard{};
+        guard.mStts.ptr=&victim;
+        guard.mGObjTg.mSPrm=1;
+        guard.point.z=100*half+20;
+        int blocks=0;
+        for (int k=1;k<=half;++k) {
+            phase(k); arrowStep();
+            if (arrowContact(guard,player)) {
+                arrow.mAtCps.mGObjAt.mRPrm=1;
+                ++blocks;
+            }
+            assert(blocks==(k==half) && !world.sounds && arrow.current.pos.z==100*k);
+        }
+        // At a mode change the old pair still finishes. Only the first
+        // tick of the new frame has a different number of subdivisions.
+        double t=0;
+        auto check=[&] {
+            const auto path=hybridReference::semiImplicitArc(0,20,-2,-100,t);
+            const double z=guard.point.z-50-20*t;
+            hybridCheck("arrow-rebound",proc_is(&arrow,A_procReturn) && arrow.current.pos.z==z &&
+                        arrow.current.pos.y==path.position && arrow.speed.y==path.velocity &&
+                        arrow.speed.z==-20 && arrow.shape_angle.x==s16(t*0x2c00) &&
+                        world.reg==half && world.sounds==1 && world.soundId==0x287a &&
+                        !world.particles && !world.deletes && !world.reflect,
+                        "shield half=%d next=%u t=%g expected z/y=%g/%g got %g/%g vy=%g spin=%d",
+                        half,next,t,z,double(path.position),arrow.current.pos.z,arrow.current.pos.y,
+                        arrow.speed.y,arrow.shape_angle.x);
+        };
+        if (half==1) {
+            phase(2); arrowStep(); t=.5; check();
+        }
+        for (unsigned k=1;k<=next;++k) {
+            phase(k,next!=4,next); arrowStep(); t+=1./next;
+            if (next==2 || k==next) check();
+        }
+        player={};
+    }
+    // Native flight submits its lookahead on closing. Put the shield at
+    // the current tip so the new mode owes return travel from this origin.
+    for (unsigned n : {1u,2u,4u}) for (bool reuse : {false,true}) {
+        reset();
+        for (unsigned k=1;k<=n;++k) { phase(k,n==1,n); arrowStep(); }
+        assert(world.reg==1 && world.start.z==200 && world.end.z==450);
+        arrow.mAtCps.hit=true;
+        arrow.mAtCps.mGObjAt.mRPrm=1;
+        arrow.mAtCps.mGObjAt.mHitPos.z=250;
+        if (reuse) ++arrow.mBsPcId;
+        for (unsigned k : {1u,2u}) {
+            phase(k); arrowStep();
+            const auto path=hybridReference::semiImplicitArc(0,20,-2,-100,k*.5);
+            hybridCheck("arrow-rebound",world.sounds==!reuse && world.reg==int(reuse?k+1:1) &&
+                        arrow.current.pos.z==200+(reuse?100:-10)*int(k) &&
+                        arrow.current.pos.y==(reuse?0:path.position) &&
+                        arrow.speed.y==(reuse?0:path.velocity),
+                        "incoming n=%u reuse=%d half=%u z=%g y=%g vy=%g",
+                        n,reuse,k,arrow.current.pos.z,arrow.current.pos.y,arrow.speed.y);
+            arrow.mAtCps.hit=false;
+        }
+    }
+}
+
+static void narrowWater() {
+    enum Route { Pool, Dry, Nearer, Beyond, Redirect, SlowDelete };
+    for (int half : {1,2}) for (auto route : {Pool,Dry,Nearer,Beyond,Redirect,SlowDelete})
+    for (unsigned next : {2u,1u,4u}) {
+        if (next!=2 && route!=Pool && route!=Beyond && route!=SlowDelete) continue;
+        reset();
+        // z=200t, y=-100t. The leading 50 units see water at the
+        // current sample. The next origin and tip would both be on dry land.
+        const float entry=100*half+25;
+        world.bank=entry-10;
+        world.farBank=entry+30;
+        world.water=route==Dry ? -entry/2-20 : -entry/2;
+        arrow.speed.y=-100;
+        arrow.mArrowType=daArrow_c::TYPE_ICE;
+        arrow.mAtCps.mObjAt.mType=AT_TYPE_ICE_ARROW;
+        player={};
+        player.jntHit=route==SlowDelete?9:10;
+        if (route==SlowDelete) player.profile=0x99;
+        Status shot{{&arrow},arrow.mBsPcId},victim{{&player},player.id};
+        arrow.mAtCps.mStts.ptr=&shot;
+        Target joint{};
+        joint.mStts.ptr=&victim;
+        joint.point.z=entry+((route==Nearer || route==SlowDelete)?-10:20);
+        joint.point.y=-joint.point.z/2;
+        int hits=0;
+        auto move=[&] {
+            const int before=world.reg;
+            arrowStep();
+            if (world.reg!=before && (route==Nearer || route==Beyond || route==SlowDelete) &&
+                arrowContact(joint,player))
+                ++hits;
+        };
+        for (int k=1;k<=half;++k) { phase(k); move(); }
+        // Sixteen bisections of a 150-unit segment bound shoreline error.
+        auto atEntry=[&](float z){return z>=entry && z-entry<=150.f/65536;};
+        assert(arrow.current.pos.z==100*half && !world.splashes && !world.ice);
+        assert(route==Dry ? world.end.z==100*half+50 : atEntry(world.end.z));
+        if (route==Redirect) arrow.speed.z=-200;
+        if (half==1) { phase(2); move(); }
+        for (unsigned k=1;k<=next;++k) { phase(k,next!=4,next); move(); }
+        if (route==Dry || route==Redirect) {
+            assert(!world.splashes && !world.ice && proc_is(&arrow,A_procMove));
+            assert(arrow.current.pos.z==(route==Dry ? 400 : 200*half-400));
+        } else if (route==Nearer) {
+            assert(hits==1 && !world.splashes && !world.ice && proc_is(&arrow,A_procStop_Actor));
+        } else if (route==SlowDelete) {
+            assert(hits==1 && world.deletes==1 && world.reg==2 && !world.splashes && !world.ice);
+        } else {
+            hybridCheck("arrow-water",!hits && proc_is(&arrow,A_procWater) && world.ice==1 &&
+                        world.splashes==1 && atEntry(world.icePos.z) && atEntry(arrow.current.pos.z) &&
+                        atEntry(world.end.z) && arrow.mInWaterTimer==(half==1?299:300) &&
+                        !world.deletes && !world.sounds,
+                        "pool half=%d next=%u entry=%g root=%g tip=%g hits=%d ice=%d splashes=%d",
+                        half,next,entry,arrow.current.pos.z,world.end.z,hits,world.ice,world.splashes);
+            for (int k : {1,2}) { phase(k); move(); }
+            hybridCheck("arrow-water",world.ice==1 && world.splashes==1 && !world.deletes &&
+                        arrow.mInWaterTimer==(half==1?298:299),
+                        "pool half=%d next=%u resumed timer=%d ice=%d",
+                        half,next,arrow.mInWaterTimer,world.ice);
+        }
+        player={};
+    }
+}
+
+static void pausedArrows() {
+    // fopAc_Execute skips the actor, but fapGm_Execute still ends each
+    // step. Supply the shared pause decision at that boundary.
+    enum Gap { Stop, Menu, LiveSkip, NoPause, Reuse };
+    for (auto gap : {Stop,Menu,LiveSkip,NoPause,Reuse})
+    for (int route : {0,1,2,3}) {
+        reset();
+        const bool nativeSource=route==2;
+        const unsigned next=route==1?1:route==3?4:2;
+        if (gap==NoPause) arrow.actor_status=fopAcStts_NOPAUSE_e;
+        if (nativeSource) { phase(1,1,1); arrowStep(); }
+        else { phase(1); arrowStep(); phase(2); arrowStep(); }
+        arrow.mAtCps.hit=true;
+        arrow.mAtCps.mGObjAt.mRPrm=1;
+        arrow.mAtCps.mGObjAt.mHitPos.z=nativeSource?250:220;
+        arrow.mAtCps.mGObjAt.mEffCounter=3;
+        const auto stamp=fork60::hit_clock::stamp();
+        const bool valid=gap==Stop || gap==Menu;
+        for (int i=0;i<(gap==Menu?18:4);++i) {
+            if (route==1 || nativeSource) phase(1,1,1);
+            else phase(1+i%2);
+            if (gap==Menu) fork60::hit_clock::noteActorPause();
+            fork60::hit_clock::finishStep(gap!=Menu && (gap!=LiveSkip || i!=1));
+        }
+        if (gap==Reuse) ++arrow.mBsPcId;
+        for (unsigned k=1;k<=next;++k) {
+            phase(k,next!=4,next);
+            if (k==1) assert(fork60::hit_clock::stamp()-stamp==1u+unsigned(gap==LiveSkip));
+            arrowStep();
+            if (k==1 && next!=2 && !valid)
+                assert(!arrow.mAtCps.hit && arrow.mAtCps.mGObjAt.mEffCounter==3);
+            if (next==2 || k==next) {
+                const double t=double(k)/next;
+                const double z=valid?(nativeSource?200:170)-20*t:200+200*t;
+                hybridCheck("arrow-rebound",world.sounds==valid && arrow.current.pos.z==z &&
+                            proc_is(&arrow,valid?A_procReturn:A_procMove),
+                            "gap=%d route=%d step=%u expected z=%g got %g sounds=%d",
+                            int(gap),route,k,z,arrow.current.pos.z,world.sounds);
+            }
+            if (next==2 || k==next) arrow.mAtCps.hit=false;
+        }
+    }
+    // Exempt actors still consume their actual previous sweep even if
+    // other actors are frozen. Check both shield and native joint reads.
+    for (bool joint : {false,true}) {
+        reset();
+        arrow.actor_status=fopAcStts_NOPAUSE_e;
+        phase(1); arrowStep();
+        if (joint) { phase(2); arrowStep(); }
+        arrow.mAtCps.hit=true;
+        arrow.mAtCps.mGObjAt.mRPrm=!joint;
+        arrow.mAtCps.mGObjAt.mHitPos.z=joint?220:120;
+        player.jntHit=joint?10:0;
+        fork60::hit_clock::noteActorPause();
+        fork60::hit_clock::finishStep(false);
+        if (joint) {
+            for (int k=1;k<=4;++k) { phase(k,0,4); arrowStep(); }
+            hybridCheck("arrow-rebound",proc_is(&arrow,A_procStop_Actor) && arrow.mHitJointOffset.z==220,
+                        "outgoing joint lost across native picture steps proc=%u",arrow.mCurrProcFunc.f);
+        } else {
+            phase(2); arrowStep();
+            hybridCheck("arrow-rebound",world.sounds==1 && arrow.current.pos.z==60 &&
+                        proc_is(&arrow,A_procReturn),"exempt rebound z=%g sounds=%d",arrow.current.pos.z,world.sounds);
+        }
+    }
+    player.jntHit=0;
+    for (int half : {1,2}) for (bool tip : {true,false}) {
+        reset();
+        const float entry=100*half+(tip?25:-25);
+        arrow.speed.y=-100;
+        arrow.mArrowType=daArrow_c::TYPE_ICE;
+        world.water=-entry/2;
+        world.bank=entry-10;
+        world.farBank=entry+30;
+        phase(1); arrowStep(); phase(2); arrowStep();
+        assert(!world.ice && !world.splashes);
+        for (int i=0;i<6;++i) {
+            phase(1+i%2); fork60::hit_clock::finishStep(true);
+            // A different arrow cannot allocate this pending flight.
+            static daArrow_c other;
+            hybridCheck("arrow-water",hybridArrow::find(&other)!=hybridArrow::find(&arrow),
+                        "paused flight lost its slot half=%d tip=%d step=%d",half,tip,i);
+        }
+        phase(1); arrowStep(); phase(2); arrowStep();
+        hybridCheck("arrow-water",world.ice==1 && world.splashes==1 && world.reg==2 &&
+                    arrow.mInWaterTimer==299+int(half==2 && tip) &&
+                    std::abs(world.icePos.z-entry)<=150.f/65536,
+                    "paused water half=%d tip=%d count=%d timer=%d",half,tip,world.ice,arrow.mInWaterTimer);
+    }
+}
+
 static void jointBeforeStone() {
     for (int half : {1,2}) {
         reset();

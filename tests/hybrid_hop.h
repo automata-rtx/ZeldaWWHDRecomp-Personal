@@ -55,6 +55,8 @@ static void hopBody(u32 obj) {
     case 8: p->procAtnActorWait(); break;
     case 9: p->procAtnActorMove(); break;
     case 10: p->procSideStep(); break;
+    case 0x36: p->procSwimWait(); break;
+    case 0x37: p->procSwimMove(); break;
     default: break; // Unexpected destinations are checked at the call site.
     }
 }
@@ -86,6 +88,7 @@ static void hopBody(u32 obj) {
 #define cLib_distanceAngleS(a,b) std::abs((int)(s16)((a)-(b)))
 #define lk05ProcFall_init(...) std::abort()
 #define lk05CheckItemChangeFromButton(...) ((void)0)
+#include "hybrid_swim.h"
 #include "hop.inc"
 
 static void beginLock(int proc, s16 yaw, int item) {

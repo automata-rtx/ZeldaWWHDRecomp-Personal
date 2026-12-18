@@ -45,6 +45,10 @@ static void transform(Vec& p) {
     p.x+=carry.x; p.y+=carry.y; p.z+=carry.z;
 }
 static int oldCarry, newCarry, boards, bodies, takes, clips;
+static unsigned boardStep;
+static bool trackDeck;
+static void boardDeck();
+static void rideDeck(Vec&,unsigned);
 static Vec owed[2], extraPush[2], clipping[2], center;
 static unsigned process = 1;
 static const void *expectedCyl, *expectedStatus;
@@ -64,7 +68,10 @@ template<class T> T call(unsigned addr, int, cBgS_PolyInfo* p) {
     return p->moving;
 }
 template<class T> T load(unsigned address) {
-    if(address==0xa9) return rotation ? 0x024EE708 : 0x024EE76C;
+    if(address==0x300e) return 0x39; // physical carrier
+    if(address==0x332a) return 0;
+    if(address==0x1004) return process;
+    if(address==0xa9) return T(rotation ? 0x024EE708 : 0x024EE76C);
     assert(address==0x1810); return process;
 }
 template<class T> T call(unsigned addr,int port) {
@@ -76,10 +83,14 @@ template<class T> T call(unsigned addr,int port) {
 }
 void call(unsigned addr,int,cBgS_PolyInfo* p,unsigned,Vec* old,unsigned,unsigned) {
     assert(addr==0x024EF968 && p->safe && p->moving && t60::dt()==.5f);
-    ++oldCarry; transform(*old);
+    ++oldCarry;
+    if (trackDeck) rideDeck(*old,0x1300); else transform(*old);
 }
 void call(unsigned addr,int,cBgS_PolyInfo* p,Actor*) {
-    assert(addr==0x024EFBC0 && p->safe); ++boards;
+    assert(addr==0x024EFBC0 && p->safe && t60::dt()==.5f);
+    boardStep = t60_step_counter();
+    if (trackDeck) boardDeck();
+    ++boards;
 }
 template<class T> struct Local { T v{}; T* get() { return &v; } T* operator->(){ return &v; } };
 static float fmuls_ppc(float a,float b){return a*b;}
@@ -89,6 +100,23 @@ static unsigned ea(const void* p) {
     return p==expectedStatus ? 0x1800 : p==expectedCyl ? 0x1900 : 0x1000;
 }
 static int guest_str(const char*) { return 0; }
+}
+static unsigned wwhd_t60_exec_proc=0x1000;
+#include "d/fork_passenger_motion.h"
+static fork60::passengers::Motion history;
+static struct Deck {
+    unsigned pm_base=1,m_flags=1,m_crr_func=0x024EE76C,m_id=9;
+    short m_diff_shape_angle_y=0;
+    struct Matrix { float m[3][4]={{1,0,0,0},{0,1,0,0},{0,0,1,0}}; } mCurMtx,mOldMtx;
+} deck;
+static void boardDeck() {
+    assert(history.board(0x3000,77,&deck,wwhd_t60_exec_proc,0x1550));
+}
+static void rideDeck(Vec& pos,unsigned point) {
+    const auto* from=history.previous(0x3000,77,gabi::ea(&deck),deck.m_id,0x1550,point);
+    if (from) history.correct(*from,&deck,[&] {
+        pos.x+=deck.mCurMtx.m[0][3]-deck.mOldMtx.m[0][3];
+    });
 }
 static Vec drawn;
 static int rigid, blend;
@@ -270,8 +298,10 @@ struct Actor {
             ++checks;
             from = a->old.pos.x;
             auto& p = a->current.pos;
+            if (trackDeck) history.probe(0x1550,0x1314);
             if (ChkGroundHit() && m_gnd.moving && m_gnd.safe) {
-                transform(p); ++newCarry;
+                if (trackDeck) rideDeck(p,0x1314); else transform(p);
+                ++newCarry;
             }
             m_flags = 0;
             if (p.x > a->wall) { p.x = a->wall; ++clips; }
@@ -553,6 +583,68 @@ static void run(bool md) {
         stair.mid(); assert(stair.current.pos.y == -29 && stair.mAcch.ChkGroundHit());
         stair.close(); assert(stair.current.pos.x == 8 && stair.current.pos.y == -29);
     }
+}
+static void stepDownBoarding() {
+    for (bool early : {true,false}) for (bool carrierFirst : {true,false})
+    for (bool leaveNow : {true,false}) {
+        Actor a(true,1);
+        boards=oldCarry=newCarry=0;
+        trackDeck=true;
+        history.reset(deck.m_id);
+        if (!early) a.mid();
+        a.mAcch.m_flags=0;
+        a.mAcch.m_gnd.moving=true;
+        a.floor=-29;
+        auto& deckX=deck.mCurMtx.m[0][3];
+        deckX=carrierFirst ? 3 : 0;
+        if (early) a.mid(); else a.close();
+        assert(a.current.pos.y==-29 && a.mAcch.ChkGroundHit());
+        assert(boards==1 && boardStep==t60_step_counter());
+        assert((a.mAcch.m_flags & dBgS_Acch::GROUND_FIND) && !(a.mAcch.m_flags & dBgS_Acch::GROUND_AWAY));
+        // A later carrier has already lost its Move flag by the next
+        // sweep. Only the boarding sample can supply that displacement.
+        deckX+=3;
+        deck.mOldMtx=deck.mCurMtx; // no displacement available outside history
+        if (leaveNow) a.edge=-1;
+        if (early) a.close(); else a.mid();
+        assert(a.current.pos.x==(early ? 11 : 15) && oldCarry==1 && newCarry==1);
+        assert(deck.mOldMtx.m[0][3]==deckX);
+        assert(a.mAcch.ChkGroundHit()!=leaveNow);
+        if (leaveNow) deckX+=7;
+        a.edge=-1;
+        if (early) a.mid(); else a.close();
+        assert(!a.mAcch.ChkGroundHit() && boards==1);
+        if (leaveNow) assert(oldCarry==1 && newCarry==1 && a.current.pos.x==(early ? 15 : 19));
+        a.edge=100;
+        a.floor=-50;
+        if (early) a.close(); else a.mid();
+        assert(boards==2 && a.current.pos.y==-50);
+        trackDeck=false;
+    }
+    for (bool early : {true,false}) for (int control : {0,1,2,3}) {
+        Actor a(true,1);
+        boards=0;
+        if (!early) a.mid();
+        a.mAcch.m_flags=0;
+        a.mAcch.m_gnd.moving = control!=0;
+        a.mAcch.m_gnd.safe = control!=1;
+        a.floor=control==2 ? -33 : control==3 ? 1 : -29;
+        if (early) a.mid(); else a.close();
+        assert(!boards); // static, invalid, too low, or already resolved by Acch
+    }
+    for (unsigned other : {0u,2u}) {
+        mode=other;
+        Actor a(true,1);
+        boards=0;
+        a.mAcch.m_flags=0;
+        a.mAcch.m_gnd.moving=true;
+        a.floor=-29;
+        a.mid();
+        assert(a.current.pos.x==0 && !boards);
+        a.close();
+        assert(a.current.pos.x==8 && a.current.pos.y==-29 && !boards);
+    }
+    mode=1;
 }
 static void handoff(bool md) {
     Actor a(md,1);
@@ -934,6 +1026,7 @@ static void commands(bool md) {
 }
 int main() {
     run(true); run(false);
+    stepDownBoarding();
     handoff(true); handoff(false); descent();
     shortContact(true); shortContact(false); gust();
     carriers(true); carriers(false);

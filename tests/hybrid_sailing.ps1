@@ -37,6 +37,7 @@ try {
         Get-SailingCode $lib 'f32 cLib_addCalc(be<f32>* pValue' '/* 0200ED84 */'
         Get-SailingCode $weather '// FORK: Two exponential chases' '/* 0257D398 */'
         Get-SailingCode $weather 'static void dKyw_tact_wind_set(' '/* 0257E52C */'
+        Get-SailingCode 'runtime/src/mods/traversal.cpp' 'void ship_normal_sail_wind(' 'float ship_sail_target('
         Get-SailingCode $weather 'static s32 dKyw_get_tactwind_dir(' '/* 0257E594 */'
         # dKyw_wind_set, ordinary sea with no override. Keep angle selection,
         # lookup and direction chases. Room power is controlled independently.

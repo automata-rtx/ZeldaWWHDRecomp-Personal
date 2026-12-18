@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include "true60.h"
+#include "hybrid_checks.h"
 
 using u32 = uint32_t;
 using s8 = int8_t;
@@ -46,6 +47,9 @@ struct cXyz {
 using Vec3f = cXyz;
 struct fopAc_ac_c {
     u32 mBsPcId = 42;
+    u8 mCutType{};
+    u32 mFlags{};
+    cXyz speed;
     float speedF{}, grabWear{};
     struct { cXyz pos; struct { s16 y{}; } angle; } current{};
 };
@@ -71,27 +75,48 @@ template<class T> T* at(u32 a) {
         return &linkActor.current.pos;
     } else {
         CHECK(a == ea(&linkActor));
-        return &linkActor;
+        return reinterpret_cast<T*>(&linkActor);
     }
 }
 float fmadds(float x,float y,float z) { return std::fma(x,y,z); }
+float fsubs_ppc(float x,float y) { return x-y; }
 }
 #include "d/actor/d_a_bk_hybrid.h"
 uint32_t wwhd_fork_hit_stop_steps;
 
 struct Reaction {
+    cXyz mHitVec;
+    float mPushback{};
     s16 mAction = BK_ACTION_FIGHT_RUN, mMode = 3;
     int mPlayerInView{};
     fopAc_ac_c* mpLookTarget{};
 };
 struct tn_class : fopAc_ac_c {
+    bool mHeadSph{}, mTgCyl{}, mDefenceSph{};
     Reaction mDamageReaction;
+    s16 mNoDamageTimer{}, mNoGuardTimer{};
+    u32 mFrameCount=1;
+    s8 mRemainingEquipmentPieces{};
     float mPlayerDistance{}, mPlayerHeightDistance{};
     s16 mTargetAngle{}, mMoveTargetTimer{}, mCountDownTimers[5]{0,100};
     int mHasWepon = 1, mWeponSearchGaveUp{}, mRangeOrFrozenAnim=255;
     cXyz mMoveTargetPos;
 };
 struct bk_class : fopAc_ac_c {
+    int health=8, mRecentHitTimer{}, mNoHitTimer{};
+    struct { s16 y{}; } shape_angle;
+    bool mHasShield=true;
+    cXyz mShieldPos, mDefenceSphPos;
+    struct Sphere {
+        bool hit{};
+        bool ChkTgHit() { return hit; }
+        void* GetTgHitObj() { return this; }
+        cXyz* GetTgHitPosP() { return &mSph.mCenter; }
+        struct { cXyz mCenter; } mSph;
+        float radius{};
+        void SetC(cXyz* p) { mSph.mCenter=*p; }
+        void SetR(float r) { radius=r; }
+    } mDefenceSph, mHeadSph, mTgCyl;
     struct : Reaction { cXyz mJntPos[21]; } dr;
     struct { cXyz position; } attention_info;
     struct { cXyz pos; } home;
@@ -173,7 +198,7 @@ int REG_S(int,int) { return 0; }
 int get_view_H(tn_class*) { return 23000; }
 bool daTn_checkNearbyBomb(tn_class*) { CHECK(t60::tick30()); return false; }
 bool daBk_bomb_view_check(bk_class*) { CHECK(t60::tick30()); return false; }
-void tn_playBombReactionSound(tn_class*,int n) { CHECK(t60::tick30() && n==0x4885); ++sounds; }
+void tn_playBombReactionSound(tn_class*,int n) { CHECK(t60::tick30() && (n==0x4885 || n==0x488a)); ++sounds; }
 void fopAcM_monsSeStart_mv(bk_class*,int,int) { CHECK(t60::tick30()); ++sounds; }
 void fopAcM_monsSeStart(fopAc_ac_c*,int,int) { CHECK(t60::tick30()); ++sounds; }
 template<class A> void anm_init(A*,int,float,int,float,int) { CHECK(t60::tick30()); ++animations; }
@@ -186,6 +211,24 @@ template<class A> bool visible(A* a,cXyz* at,s16 angle,int limit) {
 bool daTn_player_view_check(tn_class* a,cXyz* at,s16 angle,int limit) { return visible(a,at,angle,limit); }
 bool daMo2_player_view_check(mo2_class* a,cXyz* at,s16 angle,int limit) { return visible(a,at,angle,limit); }
 
+using TnPlayer=fopAc_ac_c;
+using TnAttention=fopAc_ac_c;
+enum {ACTION_DEFENCE=10};
+static u32 lockTarget;
+static void* dComIfGp_get() { return reinterpret_cast<void*>(uintptr_t(&linkActor)-0x5804); }
+static bool daTn_player_way_check(tn_class*) { return true; }
+static float REG0_F(int) { return 0; }
+namespace tn_abi {
+bool checkTargetHit(void* p) { return *static_cast<bool*>(p); }
+u32 getTargetHitObject(void* p) { return checkTargetHit(p) ? 1 : 0; }
+bool attentionLockon(u8*) { return true; }
+u32 attentionActionTarget(u8*,int) { return lockTarget; }
+}
+static bk_class::Sphere* registered;
+struct Damage { u32 hitObject{}, hitPosition{}, mpObj{}, pParticlePos{}; int mDamage{}; };
+void at_power_check(Damage* info) { info->mDamage=1; }
+void def_se_set(bk_class*,void*,int) {}
+void dComIfG_Ccsp_Set(bk_class::Sphere* p) { registered=p; }
 #include "decisions.inc"
 void sense(tn_class* a) { tn_updateMovementTarget(a,&linkActor); }
 Reaction& state(tn_class& a) { return a.mDamageReaction; }
@@ -608,7 +651,115 @@ static void protection() {
     CHECK(lateHits.empty());
 }
 
+static void dodgeWindow() {
+    for (int control : {0,1,2,3}) {
+        tn_class a;
+        a.mRemainingEquipmentPieces=control==1 ? 1 : 0;
+        lockTarget=control==2 ? 0 : gabi::ea(&a);
+        linkActor.mCutType=2;
+        const int steps=control==3 ? 1 : 2;
+        const bool jump=control==0 || control==3;
+        tick([&](int i) {
+            dodgeCount(&a);
+            CHECK(dodge(&a)==(jump && i==steps));
+        },steps);
+        CHECK(a.mNoDamageTimer==(jump ? 10 : 0));
+        if (!jump) continue;
+        CHECK(a.mDamageReaction.mMode==-20);
+        for (int n=0;n<11;++n) tick([&](int i) {
+            dodgeCount(&a);
+            const int elapsed=n*steps+i;
+            const bool vulnerable=elapsed>=10*steps;
+            hybridCheck("dodge-immunity", (exposed(&a)==0)==vulnerable &&
+                a.mNoDamageTimer==std::max(0,10-elapsed/steps),
+                "elapsed=%d/%d timer=%d body y=%.1f",elapsed,steps,a.mNoDamageTimer,exposed(&a));
+        },steps);
+    }
+    // Deliver a single independent short crossing, then run the real
+    // prepareDamage reader on the next execute. No active defence sphere.
+    for (int strike : {19,20,21}) {
+        tn_class a;
+        lockTarget=gabi::ea(&a);
+        tick([&](int i) { CHECK(dodge(&a)==(i==2)); });
+        int hits=0;
+        for (int n=0;n<12;++n) tick([&](int i) {
+            dodgeCount(&a);
+            hits+=readBody(&a).hitPart==2;
+            a.mTgCyl=(2*n+i==strike && exposed(&a)==0);
+        });
+        hybridCheck("dodge-immunity",hits==int(strike>=20),"strike=%d/2 accepted=%d",strike,hits);
+    }
+    linkActor.mCutType=0;
+}
+
+static void shieldWindow() {
+    // Native order: defence copies the previous calc after damage_check.
+    // The next registration therefore uses the joint two ticks behind.
+    // Quadratic travel makes a linear average of endpoints detectably wrong.
+    for (int sign : {-1,1}) for (int steps : {1,2}) {
+        bk_class a;
+        a.dr.mAction=10; a.dr.mMode=1;
+        auto joint=[&](int half) { return float(sign*half*half); };
+        a.mShieldPos.x=joint(0);
+        a.mDefenceSphPos.x=joint(-2);
+        for (int n=0;n<5;++n) tick([&](int i) {
+            // Read the preceding Move, including the close-to-midpoint handoff.
+            int half=n*2+2*i/steps-2/steps;
+            const float center=a.mDefenceSph.mSph.mCenter.x;
+            const float radius=a.mDefenceSph.radius;
+            bk_t60_calc_keep(&a);
+            bk_t60_calc_restore(&a);
+            shield(&a);
+            defend(&a);
+            a.mShieldPos.x=joint(half+2/steps);
+            bk_t60_calc_publish(&a,true);
+            CHECK(registered==&a.mDefenceSph && registered->radius==60);
+            if (half<=4) return;
+            const float want=joint(half-4);
+            for (float distance : {79.75f,80.25f}) {
+                // Radius 20 normal cut against radius 60 shield, either edge.
+                for (int side : {-1,1}) {
+                    const float blade=want+side*distance;
+                    const bool block=std::abs(center-blade)<radius+20;
+                    // Also inject a weak body hit. Sample the
+                    // real block and damage gates with a one-point attack.
+                    bk_class victim=a;
+                    victim.mDefenceSph.hit=block;
+                    victim.mTgCyl.hit=true;
+                    latches.erase(gabi::ea(&victim.mDefenceSph));
+                    readGuard(&victim);
+                    hybridCheck("shield-pose",block==(distance<80) && center==want &&
+                        victim.health==(distance<80 ? 8 : 7) &&
+                        victim.dr.mPushback==(distance<80 ? -20 : 0),
+                        "half=%d steps=%d center=%.1f want=%.1f block=%d",half,steps,center,want,block);
+                }
+            }
+        },steps);
+        // Drop the guard, then re-enter. Neither the hidden sentinel nor
+        // a replacement actor may borrow a stored midpoint.
+        tick([&](int) {
+            bk_t60_calc_keep(&a); bk_t60_calc_restore(&a);
+            shield(&a); bk_t60_calc_publish(&a,true);
+            CHECK(registered->radius<0);
+        },steps);
+        tick([&](int) {
+            bk_t60_calc_keep(&a); bk_t60_calc_restore(&a);
+            shield(&a); defend(&a); bk_t60_calc_publish(&a,true);
+            CHECK(registered->mSph.mCenter.y==-10000);
+        },steps);
+        ++a.mBsPcId;
+        a.mDefenceSphPos={300,0,0};
+        tick([&](int) {
+            bk_t60_calc_keep(&a); bk_t60_calc_restore(&a);
+            shield(&a); defend(&a); bk_t60_calc_publish(&a,true);
+            CHECK(registered->mSph.mCenter.x==300);
+        },steps);
+    }
+}
+
 int main() {
+    dodgeWindow();
+    shieldWindow();
     protection();
     frozenProtection();
     combat<tn_class>(250,30,75);
@@ -673,4 +824,5 @@ int main() {
     pursuitFreshness();
     guardPursuit();
     std::puts("PASS enemy sensing, pursuit, patrol sight, phase crossings, cooldown, hit stop, cancellation and legacy gates");
+    return hybridResults();
 }
