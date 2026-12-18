@@ -52,7 +52,22 @@ across edits. Match the source revision printed by packaging to setup's
 revision and check that the repair finished building `data/bin/wwhd-decomp.exe`.
 The local SDK has no download URL and cannot be distributed.
 
+## Isolated comparison build
+
+The authorized second installation is `F:/DevelopmentProjects/WWHD-upstream`.
+Export `WWHD_DEV=F:/DevelopmentProjects/WWHD-upstream` **before** the local
+build commands above. Use the same directory for every update. Its desktop
+shortcut is **Wind Waker HD (upstream test)**. Keep saves and caches local.
+
+For initial staging only, omit the install.json check and pass `--fresh` to
+`local-package.py`. This requires an explicit, nonexistent destination.
+Run `setup-dev.sh` with the same variable exported. It reads the archive
+in place. Keep the normal one-install rule outside this comparison.
+
 ## Incremental builds
+
+Both runtime targets refresh generated stubs when hooks change. Comparing
+generated files before copying avoids unnecessary recompilation.
 
 `setup-dev.sh` enables `WWHD_FORK_DECL_CACHE=1`. The per-unit declaration
 cache lives in `data/decomp-cache/decl-db`. `WWHD_DECOMP_BUILD_CACHE_MB`

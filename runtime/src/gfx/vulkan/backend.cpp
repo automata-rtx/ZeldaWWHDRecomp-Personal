@@ -46,6 +46,7 @@ extern "C" int __llvm_profile_write_file(void);
 #include "pass.h"
 #include "rendering_path.h"
 #include "stereo.h"
+#include "leiasr_present.h"
 #include "../hdr.h"
 #include "serial_pipelines.h"
 #include "bc_decoder_choice.h"
@@ -865,7 +866,9 @@ static UploadSlice upload_slice(VkDeviceSize& size, VkDeviceSize& alignment, boo
   size = std::max<VkDeviceSize>(size,16);
   alignment = std::max<VkDeviceSize>(alignment,4);
   auto slice = [&](Renderer::UploadBlock& block) {
-    VkDeviceSize offset = ((block.used + alignment - 1) / alignment) * alignment;
+    VkDeviceSize offset = (alignment & (alignment - 1)) == 0
+        ? ((block.used + alignment - 1) & ~(alignment - 1))
+        : (((block.used + alignment - 1) / alignment) * alignment);
     if (offset > block.buffer.size || size > block.buffer.size - offset)
       return UploadSlice{};
     block.used = offset + size;
@@ -1306,6 +1309,9 @@ bool transition_image(Surface *s, VkImageLayout layout,
 #ifdef WWHD_DECOMP_FAST
   if (cheapib::g_b1_capturing) cheapib::b1_note_image(s);  // (cheapib b1: layouts before and after a captured call)
 #endif
+  if (!narrow_barriers() && s->layout == layout &&
+      layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && access == VK_ACCESS_SHADER_READ_BIT)
+    return false;
   const bool conservativePassBreak = s->layout != layout ||
       layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || access != VK_ACCESS_SHADER_READ_BIT;
   if (conservativePassBreak) stereo_release_texture(s);  // a texture both eyes sample
@@ -1670,6 +1676,13 @@ static void submit(VkSemaphore wait = VK_NULL_HANDLE,
     activate_submission(R.activeSubmission);
   }
 }
+#ifdef _WIN32
+void submit_before_external_work() {
+  const size_t slot = R.activeSubmission;
+  submit(VK_NULL_HANDLE, VK_NULL_HANDLE, true);
+  resolve_retained_submission(R.submissions[slot]);
+}
+#endif
 unsigned submission_pool_slots() { return submissionPoolSlots; }
 void peek_submitted() { peekSubmission = lastSubmissionSerial; }
 void peek_retire() {
@@ -3050,6 +3063,9 @@ static bool present(Screen &s) {
   if (&s == &R.tv && quest_theater::active() && !quest_theater::visible()) return false;
 #endif
   if (&s == &R.tv) present_held(true);  // the previous frame, if it is still held
+#ifdef _WIN32
+  if (&s == &R.tv) leiasr_frame();
+#endif
   if (handoff_trace::enabled()) handoff_trace::set_producer_frame(R.frame);
   if (presentObservation && &s == &R.tv) poll_present_observer();
   if(active_deferred_commands) {
@@ -3948,7 +3964,23 @@ void begin_pipeline_pending_frame() {
     nextPipelineRepeatNs = std::max(nextPipelineRepeatNs, stutter::now() + uint64_t(16666667));
   }
 }
+int pending_present_hold_test() {
+  static const int value = [] {
+    const char* e = std::getenv("WWHD_TEST_1091_NO_HOLD");
+    const int v = e && *e ? std::atoi(e) : 0;
+    if (v) LOG("[vulkan] test: WWHD_TEST_1091_NO_HOLD=%d (a draw's descriptor binding does not hold back pending presentation%s)",
+               v, v >= 2 ? ", and crossed sets are bound" : "");
+    return v;
+  }();
+  return value;
+}
 void present_completed_frame_while_pipeline_pending() {
+  // a draw between its descriptor sets and their bind: no submission boundary now (PendingPresentHold, #1091)
+  if (pending_present_held()) {
+    static bool logged = false;
+    if (!logged) { logged = true; LOG("[vulkan] a pending pipeline inside a draw's descriptor binding: no repeated frame until the draw is bound (#1091)"); }
+    return;
+  }
   if(active_deferred_commands)active_deferred_commands->finish_exact();
   const auto started = stutter::now();
   if (!completedPresentPlanValid || started < nextPipelineRepeatNs) return;
@@ -5287,6 +5319,23 @@ static void init_device(std::vector<const char *> extensions,
     enabled12.samplerMirrorClampToEdge = VK_TRUE;
   }
   R.samplerMirrorClampToEdge = enabled12.samplerMirrorClampToEdge;
+#ifdef _WIN32
+  // sharing with Direct3D, for glasses-free 3D monitors (leiasr_present.h)
+  if (vulkan12 && available12.timelineSemaphore && has_extension(des, "VK_KHR_external_memory_win32") &&
+      has_extension(des, "VK_KHR_external_semaphore_win32")) {
+    de.push_back("VK_KHR_external_memory_win32");
+    de.push_back("VK_KHR_external_semaphore_win32");
+    enabled12.timelineSemaphore = VK_TRUE;
+    leiasr_device_supported(true);
+  } else {
+    // (a line for each missing piece: the LeiaSR status says "the log says why")
+    if (!vulkan12) LOG("[leiasr] not available: the device has no Vulkan 1.2");
+    else if (!available12.timelineSemaphore) LOG("[leiasr] not available: the device has no timeline semaphores");
+    if (!has_extension(des, "VK_KHR_external_memory_win32")) LOG("[leiasr] not available: the device has no VK_KHR_external_memory_win32");
+    if (!has_extension(des, "VK_KHR_external_semaphore_win32")) LOG("[leiasr] not available: the device has no VK_KHR_external_semaphore_win32");
+    leiasr_device_supported(false);
+  }
+#endif
 #ifdef WWHD_NATIVE_DRAW
   // shadow-slice instancing of described J3D depth draws (native_draw/j3d_desc_depth.h; off by default): gl_Layer
   // written by the vertex stage
@@ -6478,13 +6527,15 @@ void run_main_loop() {
       if ((exitFrame && frame_count() >= exitFrame) || dsweep::exit_requested()) {
         SDL_Event quit{};quit.type=SDL_EVENT_QUIT;SDL_PushEvent(&quit);
       }
-      char title[160];
+      char title[192], limited[40] = "";
       int mode = interp::mode();
+      if (res_scale() < requested_res_scale() - 0.01f)
+        std::snprintf(limited, sizeof limited, " (limited to %.3gx)", double(res_scale()));
       std::snprintf(title, sizeof title,
-          "The Legend of Zelda: The Wind Waker HD (Vulkan) — %.0f fps%s%s · %gx%s",
+          "The Legend of Zelda: The Wind Waker HD (Vulkan) — %.0f fps%s%s · %gx%s%s",
           double(frames - titleFrames) / elapsed,
           mode ? " · " : "", mode ? interp::mode_name() : "",
-          double(requested_res_scale()), fxaa_enabled() ? " · FXAA" : "");
+          double(requested_res_scale()), limited, fxaa_enabled() ? " · FXAA" : "");
       if (gx2::uncapped()) std::strncat(title, " · UNCAPPED (debug)", sizeof title - std::strlen(title) - 1);
       SDL_SetWindowTitle(R.tv.window, title);
       titleFrames = frames;

@@ -30,6 +30,7 @@ constexpr float kMoving = 0.35f;
 std::mutex g_mu;
 Settings g_settings;
 std::atomic<bool> g_wants_device_sensors{false};
+std::atomic<bool> g_remote_paused{false};
 bool g_aiming = false;
 bool g_mouse_look = false;  // the mouse camera turns first person itself (set_mouse_look)
 int g_gyro_controllers = 0;
@@ -73,7 +74,7 @@ Clock::time_point g_stick_since{};
 
 double secs(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
 std::string device_name(uint64_t id) {
-    return id == kPhoneDevice ? "this device" : id == kRemoteDevice ? "the iPhone GamePad" : id == kDsuDevice ? "the Cemuhook server" : "controller " + std::to_string((unsigned long long)id);
+    return id == kPhoneDevice ? "this device" : id == kRemoteDevice ? "the Phone GamePad" : id == kDsuDevice ? "the Cemuhook server" : "controller " + std::to_string((unsigned long long)id);
 }
 
 // a sample from `id` (g_mu held). The device the player moves turns the virtual GamePad: the active one
@@ -318,12 +319,23 @@ void remote_sample(uint64_t t_ns, const float gyro[3], const float accel[3], int
     Vec3 g, a;
     from_sdl(g3, a3, g, a);
     std::lock_guard lk(g_mu);
+    if (g_remote_paused.load(std::memory_order_relaxed)) return;
     if (g_settings.source == kDevice || g_settings.source == kAuto) feed(kRemoteDevice, t_ns, g, a);
+}
+static void remote_reset_locked() {
+    g_devices.erase(kRemoteDevice);
+    if (g_active == kRemoteDevice) { g_active = kNone; g_pending = {}; }
+}
+void set_remote_paused(bool paused) {
+    // FORK: discard unread turns at capture entry, serialized with remote_sample and vpad.
+    if (g_remote_paused.load(std::memory_order_relaxed) == paused) return;
+    std::lock_guard lk(g_mu);
+    g_remote_paused.store(paused, std::memory_order_relaxed);
+    if (paused) remote_reset_locked();
 }
 void remote_reset() {
     std::lock_guard lk(g_mu);
-    g_devices.erase(kRemoteDevice);
-    if (g_active == kRemoteDevice) { g_active = kNone; g_pending = {}; }
+    remote_reset_locked();
 }
 namespace {
 std::atomic<bool> g_touch_play{false};
@@ -570,7 +582,7 @@ std::string status() {
         if (source == kDevice)
             return g_device_sensors_available ? "Device gyro ready; no motion yet (or app is in the background)."
 #ifdef __APPLE__
-                                              : "No device gyro on this host: connect the iPhone GamePad (Controls > iPhone GamePad).";
+                                              : "No device gyro on this host: connect the Phone GamePad (Controls > Phone GamePad).";
 #else
                                               : "No device gyro and accelerometer available on this host.";
 #endif

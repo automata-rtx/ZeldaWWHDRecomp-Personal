@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <cstdio>
 #include <map>
 #include <atomic>
@@ -29,6 +30,7 @@
 #include "../gfx/auto_pip_options.h"
 #include "../interp.h"
 #if WWHD_DECOMP
+#include "../fork/hybrid.h" // FORK
 #include "../t60/t60.h"  // (the Frame rate's true-logic choices)
 #endif
 #include "../input.h"
@@ -528,11 +530,7 @@ void register_graphics() {
 #if WWHD_DECOMP
         // the decomp build: the true-logic choices after the others (game_settings_graphics.h kTrue60, kTrue120), the
         // list mapped to the choices (the generated one only on Vulkan); live, from the next 30 Hz frame on
-        it.help = framegen::available()
-            ? "40 fps and more add in-between frames; the game logic keeps its 30 steps. Generated: every other frame "
-              "made on the graphics chip. True logic: the game itself runs 60 (or 120) steps a second."
-            : "40 fps and more add in-between frames; the game logic keeps its 30 steps. True logic: the game itself "
-              "runs 60 (or 120) steps a second.";
+        it.help = "Hybrid uses 60 Hz gameplay with the output rate set in F1. Choosing another rate turns Hybrid off.";
         it.choices.clear();
         {
             int list[g::kRateCountTrue];
@@ -540,9 +538,12 @@ void register_graphics() {
             for (int i = 0; i < count; i++)
                 it.choices.push_back(list[i] >= g::kTrue60 ? g::kTrueRateNames[list[i] - g::kTrue60] : g::kRateNames[list[i]]);
         }
+        // FORK: keep the ordinary rate as Hybrid's return choice, just like F1.
+        it.choices.push_back("Hybrid 60 Hz (experimental)");
         it.get = [] {
             int list[g::kRateCountTrue];
             const int count = g::rate_list(list, framegen::available(), true);
+            if (fork::hybrid::requested()) return float(count);
             const int c = g::rate_choice_true(interp::mode(), interp::fps(), framegen::available() && framegen::chosen(),
                                               t60::requested_n());
             return float(g::rate_index(list, count, c));
@@ -550,6 +551,11 @@ void register_graphics() {
         it.set = [](float v) {
             int list[g::kRateCountTrue];
             const int count = g::rate_list(list, framegen::available(), true);
+            if (fork::hybrid::forced()) return;
+            if (int(std::lround(v)) == count) {
+                saved([] { fork::hybrid::request(true, fork::hybrid::fps()); });
+                return;
+            }
             const int c = list[std::clamp(int(std::lround(v)), 0, count - 1)];
             if (const int n = g::steps_of(c); n > 1) {
                 saved([n] { interp::set_true_logic(n); });
@@ -606,14 +612,24 @@ void register_graphics() {
     }
     {
         Item it;
-        // (the id stays: the Settings page's saved place) Off, FXAA or SMAA (#1033)
+        it.id = "graphics.depth-of-field", it.tab = "graphics", it.label = "Depth of field", it.kind = Kind::Toggle;
+        it.help = "The game's blur of distant objects. Off shows them sharply.";
+        it.get = [] { return render::depth_of_field() ? 1.0f : 0.0f; };
+        it.set = [](float v) { saved([v] { render::set_depth_of_field(v >= 0.5f); }); };
+        add(std::move(it));
+    }
+    {
+        Item it;
+        // (the id stays: the Settings page's saved place) Original, Off, FXAA, SMAA or Temporal (#1033, #1056; shown in
+        // render::aa::kShown's order)
         it.id = "graphics.fxaa", it.tab = "graphics", it.label = "Anti-aliasing", it.kind = Kind::Choice;
-        it.help = "Smooths jagged edges. FXAA: fast, a little soft. SMAA: sharper, a little more work for the GPU. Temporal "
-                  "(experimental): smoothest on still pictures, can leave trails behind moving things.";
-        it.choices = {"Off", "FXAA", "SMAA", "Temporal (experimental)"};
-        it.get = [backend] { return backend() ? float(render::aa_mode()) : 0.0f; };
-        it.set = [](float v) { saved([v] { render::set_aa_mode(int(std::lround(v))); }); };
-        it.enabled = [backend] { return backend() && render::feature_available(render::kFeatureFXAA); };
+        it.help = "Smooths jagged edges. Original: the game's own, as on the Wii U. Off: none. FXAA: fast, a little soft. "
+                  "SMAA: sharper, a little more work for the GPU. Temporal (experimental): smoothest on still pictures, can "
+                  "leave trails behind moving things.";
+        it.choices.assign(std::begin(render::aa::kShownNames), std::end(render::aa::kShownNames));
+        it.get = [backend] { return backend() ? float(render::aa::shown_index(render::aa_mode())) : 0.0f; };
+        it.set = [](float v) { saved([v] { render::set_aa_mode(render::aa::mode_of_shown(int(std::lround(v)))); }); };
+        it.enabled = [backend] { return backend(); };
         add(std::move(it));
     }
     {

@@ -21,17 +21,29 @@ common=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DWWHD_VERSION="$VERSION"
   -DCMAKE_RC_COMPILER="$LLVM/bin/$TRIPLE-windres.exe" -DCMAKE_EXE_LINKER_FLAGS=-static -DWWHD_BUNDLED_DEPS=ON
   -DVulkan_INCLUDE_DIR="$TC/vulkan/include" -DVulkan_LIBRARY="$TC/vulkan/libvulkan-1.a")
 
+# Regenerate after a branch switch or new hook. Leave identical files alone
+# so the generated headers don't force a full rebuild.
+refresh_stubs() {
+  local out="$1" file
+  shift
+  mkdir -p "$out"
+  python tools/recomp/stubgen.py "$out.next" "$@"
+  for file in "$out.next"/*; do
+    if ! cmp -s "$file" "$out/${file##*/}"; then
+      cp "$file" "$out/"
+    fi
+  done
+}
+
 runtime() {
-  [ -d build/gen-stub ] || python tools/recomp/stubgen.py build/gen-stub
+  refresh_stubs build/gen-stub
   cmake -S . -B build/rel "${common[@]}" -DGEN_DIR="$ROOT/build/gen-stub" -DWWHD_SETUP_GUI=ON -DWWHD_RANDO=ON
   ninja -C build/rel -d keeprsp
 }
 
 decomp() {
-  if [ ! -d build/gen-stub-decomp ]; then
-    : > build/no-decomp-units.txt
-    python tools/recomp/stubgen.py build/gen-stub-decomp --decomp-hooks build/no-decomp-units.txt
-  fi
+  : > build/no-decomp-units.txt
+  refresh_stubs build/gen-stub-decomp --decomp-hooks build/no-decomp-units.txt
   # package.py takes the fast build only together with the plain one (as the release job builds both)
   for fast in OFF ON; do
     dir=build/rel-decomp; [ $fast = ON ] && dir=build/rel-decomp-fast

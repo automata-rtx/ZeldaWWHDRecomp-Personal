@@ -4,6 +4,7 @@ Run from the repository root after the three runtime builds. Does not create
 a git object, an uploadable archive, a game install or a copy of game data.
 The content-addressed source pin is deliberately local and has no remote URL.
 """
+import argparse
 import hashlib
 import os
 from pathlib import Path
@@ -33,9 +34,16 @@ def sources(repo):
 
 def main():
     os.chdir(ROOT)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fresh", action="store_true",
+                        help="Stage an SDK in a new, explicitly named WWHD_DEV directory")
+    args = parser.parse_args()
     dev = Path(os.environ.get("WWHD_DEV", ROOT.parent / "WWHD-dev")).resolve()
     tc = Path(os.environ.get("WWHD_TC", ROOT.parent / "wwhd-toolchain"))
-    if not (dev / "data/install.json").is_file():
+    if args.fresh:
+        if not os.environ.get("WWHD_DEV") or dev.exists():
+            sys.exit("--fresh requires WWHD_DEV pointing to a new directory")
+    elif not (dev / "data/install.json").is_file():
         sys.exit("An existing dev install is required")
     version = "local-hybrid-" + subprocess.check_output(
         ["git", "rev-parse", "--short", "HEAD"], text=True).strip()
@@ -45,6 +53,8 @@ def main():
     rev = digest[:40]
     dest = Path(setup.cache_dir(str(dev / "data"), rev))
     if not dest.exists():
+        if args.fresh:
+            dev.mkdir(exist_ok=False)
         dest.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=dest.parent) as temp:
             stage = Path(temp) / "source"
@@ -77,7 +87,7 @@ def main():
         if not (built / "sdk/manifest.json").is_file() or (built / "data").exists():
             sys.exit("Unexpected package layout")
         shutil.copytree(built, dev, dirs_exist_ok=True)
-    print("Local SDK ready for repair", rev)
+    print("Local SDK ready for setup", rev)
 
 
 if __name__ == "__main__":

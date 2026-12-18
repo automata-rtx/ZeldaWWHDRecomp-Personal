@@ -40,7 +40,7 @@ try {
     if ($LASTEXITCODE) { throw 'Failure in hybrid_world' }
     Write-Output 'PASS hybrid_world'
     $failed = @()
-    foreach ($name in 'hero_mode','hybrid_arrival','hybrid_enemy_flash','hybrid_valoo','hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
+    foreach ($name in 'hero_mode','fork_shader_merge','fork_jump_merge','hybrid_arrival','hybrid_enemy_flash','hybrid_valoo','hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
             'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks',
     'hybrid_deform','hybrid_bridge','hybrid_lilypad','hybrid_collapsing','hybrid_trap_damage',
             'hybrid_projectile_actors','hybrid_puzzles','hybrid_environment',
@@ -58,7 +58,7 @@ try {
             if ($name -in 'hybrid_valoo','hybrid_pickup_audio','hybrid_tower_actors','hybrid_mini_combat') {
                 $options.Python = $Python
             }
-            if ($name -in 'hybrid_battle','hybrid_follow') { $options.NegativeControls = $true }
+            if ($name -in 'hybrid_battle','hybrid_follow','fork_jump_merge') { $options.NegativeControls = $true }
             & "./tests/$name.ps1" -Compiler $Compiler @options
             if ($LASTEXITCODE) { throw "Exit $LASTEXITCODE" }
         } catch {

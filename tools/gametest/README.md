@@ -56,3 +56,19 @@ Never set these outside test runs. The client reads the token from the same envi
 ```sh
 WWHD_TEST_EDITOR_MCP_TOKEN=$TOKEN python3 tools/gametest/editor_mcp_smoke.py --port 47615 --out runs/mcp
 ```
+
+## Legacy True logic side hop and back jump
+
+`t60_hop_check.py EXE OUT` **launches the game in hidden windows**. Get explicit permission first.
+Use the existing decomp installation with no other instance running. Set `HOP_GAME` to its game folder
+and `HOP_STATE` to the portable state folder where Link starts on flat ground. The checker reuses the
+adjacent `user/shader-prebuild/live` cache when present. Each run has a private save directory.
+Optional `HOP_SAVE` seeds only `user/cking.sav`. See the script for slot and timing options.
+
+For issue #1072 the checker plays ZL + stick + A at 30 Hz and twice at `WWHD_T60_STEPS=2`.
+Each hop needs a completed load, valid Link cadence and launches on both the first and tick30 steps.
+Exit 0 requires exact agreement with the 30 Hz procedure, pos.y and speed.y at the first eight frame
+ends by default. Exit 1 reports a mismatch, 2 incomplete evidence and 5 a Hybrid capture.
+Use the [Hybrid checks](../../docs/fork/hybrid-60.md) for Hybrid 60.
+
+Run the synthetic tests offline with `python -B -m unittest discover -s tools/gametest -p test_t60_hop_check.py`.

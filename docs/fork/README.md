@@ -1,7 +1,8 @@
 # Wind Waker HD personal fork
 
-The working branch is **pre-release**. Development targets the Windows Vulkan
-renderer and the decomp build. Start with the [build instructions](build.md).
+The baseline is **pre-release**. Compare upstream changes on
+**codex/upstream-integration** in both repositories. See the
+[integration checks](upstream-integration.md) and [Windows build instructions](build.md).
 
 For experimental [Hybrid 60](hybrid-60.md#what-counts-as-correct), the ideal
 1000 Hz simulation follows the original 30 Hz trajectory, speed, timing and
@@ -34,7 +35,8 @@ touchpad, with the other controlling touch input, remains planned.
 
 ## Maintaining the fork
 
-- Merge `upstream/devel` into `pre-release`. Promote milestones to `main`.
+- Test upstream merges separately before promoting them to `pre-release`.
+  Promote milestones to `main`.
 - Keep fork logic in `runtime/src/fork/`, tests in `runtime/tools/fork/` and
   scripts in `tools/fork/`. Use small `FORK:` hooks in upstream files and
   prefix new settings with `fork.` where possible.
