@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "guest_addr.h"
+#include "fork/motion.h"  // FORK: held walking poses
 #include "interp_joints.h"
 #include "t60/t60_draw_glide.h"
 #include "t60/t60_draw_hist.h"
@@ -41,6 +42,7 @@ constexpr uint32_t kPacks = 0x57F8, kHeaps = 0x5848, kHeapWords = 0x50 / 4, kCLM
 constexpr float kAttach = 40.0f;
 
 struct Hist {
+    fork::motion::Poses poses;  // FORK
     uint32_t proc = 0, id = 0;
     std::deque<std::pair<double, std::vector<uint32_t>>> steps;
     std::deque<std::pair<double, float>> morf;  // the old-frame blend's rate field after the step
@@ -78,6 +80,8 @@ inline std::vector<uint32_t> words(uint32_t proc) {
 inline void record(uint32_t proc, uint32_t id, double time) {
     if (g_hist.proc != proc || g_hist.id != id) g_hist = Hist{}, g_hist.proc = proc, g_hist.id = id;
     hist::stamp(g_hist.steps, time, words(proc));
+    if (fork::motion::pose_on())  // FORK: mCurProc, mFrameCtrlUnder[0].frame
+        hist::stamp(g_hist.poses, time, fork::motion::Pose{ld32(proc + 0x65F0), (float)ldf32(proc + 0x589C)});
     const uint32_t od = ld32(proc + kOldFdata);
     float rate = 0.0f;
     if (od) {
@@ -109,7 +113,8 @@ inline bool active(uint32_t proc, double td, double& F1, double& F2, double& fra
     bool on = st[i1].second != st[i2].second;  // (a blend change this frame,)
     for (int i = i1 + 1; on && i < i2; i++)
         if (st[i].second != st[i2].second) on = false;  // (not on the tick30 step: the frame-grid change is its end)
-    if (!on && !morf_frame(F1)) return false;  // (or the morph's frame)
+    if (!on && !morf_frame(F1) &&
+        !fork::motion::stride_pose(g_hist.poses, F1, F2, fork::motion::smoothStride.load())) return false;  // FORK
     if (g_log && std::fabs(g_logged - F2) > hist::kEps) {
         g_logged = F2;
         fprintf(stderr, "[t60] ratiopic frame %.1f\n", F2);
@@ -122,38 +127,40 @@ template <class Steps> int find(const Steps& steps, double t) {
         if (std::fabs(steps[i].first - t) < hist::kEps) return i;
     return -1;
 }
+// FORK: report actual placement so the root correction knows which position is already in out.
 // Link's CL model: drawn between its frame ends at frac (out: as drawn so far)
 template <class Steps>
-void body(const Steps& steps, double F1, double F2, double frac, uint32_t* out, uint32_t n) {
+bool body(const Steps& steps, double F1, double F2, double frac, uint32_t* out, uint32_t n) {
     const int a = find(steps, F1), b = find(steps, F2);
-    if (a < 0 || b < 0) return;
+    if (a < 0 || b < 0 || n == 0) return false;
     const size_t words = 12 * (size_t)n;
-    if (steps[a].second.size() < words || steps[b].second.size() < words) return;
+    if (steps[a].second.size() < words || steps[b].second.size() < words) return false;
     std::vector<uint32_t> v(words);
     const auto r = interp::joints::blend(steps[a].second.data(), steps[b].second.data(), nullptr, n, 400.0f, (float)frac,
                                          v.data(), interp::blend_world_matrix);
-    if (r.cut) return;  // (a jump: drawn as it is)
+    if (r.cut) return false;  // (a jump: drawn as it is)
     std::memcpy(out, v.data(), 4 * words);
+    return true;
 }
 // another body model of Link's: moved with its nearest CL joint (CL drawn at td from its history vs the frame ends' blend)
 template <class Steps>
-void attached(const Steps& cl, uint32_t ncl, double td, double F1, double F2, double frac, uint32_t* out, uint32_t n) {
+bool attached(const Steps& cl, uint32_t ncl, double td, double F1, double F2, double frac, uint32_t* out, uint32_t n) {
     const int a = find(cl, F1), b = find(cl, F2);
-    if (a < 0 || b < 0 || n == 0) return;
+    if (a < 0 || b < 0 || n == 0 || ncl == 0) return false;
     const size_t words = 12 * (size_t)ncl;
     const hist::Pick p = hist::pick(cl, td);
     if (p.a < 0 || cl[a].second.size() < words || cl[b].second.size() < words || cl[p.a].second.size() < words ||
         cl[p.b].second.size() < words)
-        return;
+        return false;
     const float mx = interp::joints::word_f(out[3]), my = interp::joints::word_f(out[7]), mz = interp::joints::word_f(out[11]);
     // the drawn CL at td (as model() draws it) and the frame ends' blend, joint by joint for the nearest one
     std::vector<uint32_t> drawn(words), want(words);
     if (p.f == 0.0f) std::memcpy(drawn.data(), cl[p.a].second.data(), 4 * words);
-    else interp::joints::blend(cl[p.a].second.data(), cl[p.b].second.data(), nullptr, ncl, 400.0f, p.f, drawn.data(),
-                               interp::blend_world_matrix);
+    else if (interp::joints::blend(cl[p.a].second.data(), cl[p.b].second.data(), nullptr, ncl, 400.0f, p.f,
+                                   drawn.data(), interp::blend_world_matrix).cut) return false;
     const auto r = interp::joints::blend(cl[a].second.data(), cl[b].second.data(), nullptr, ncl, 400.0f, (float)frac,
                                          want.data(), interp::blend_world_matrix);
-    if (r.cut) return;
+    if (r.cut) return false;
     int best = -1;
     float bd = kAttach * kAttach;
     for (uint32_t j = 0; j < ncl; j++) {
@@ -161,12 +168,13 @@ void attached(const Steps& cl, uint32_t ncl, double td, double F1, double F2, do
                     dz = interp::joints::word_f(drawn[12 * j + 11]) - mz, d = dx * dx + dy * dy + dz * dz;
         if (d < bd) bd = d, best = (int)j;
     }
-    if (best < 0) return;  // (not on his body: the shadow, the gust, world-placed models)
+    if (best < 0) return false;  // (not on his body: the shadow, the gust, world-placed models)
     float Dw[12], Wt[12], Di[12], D[12];
     glide::mtx_of(drawn.data() + 12 * best, Dw);
     glide::mtx_of(want.data() + 12 * best, Wt);
-    if (!glide::inv(Dw, Di)) return;
+    if (!glide::inv(Dw, Di)) return false;
     glide::mul(Wt, Di, D);  // (the joint's change: want x drawn^-1)
     glide::apply(D, out, 0, n - 1);
+    return true;
 }
 }  // namespace t60::draw::ratiopic

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""compare.py RUN_A RUN_B [END]: the game state of two scripted runs (run_scenario.sh output folders),
-aligned at the scenario origin. Used to compare the decomp build with the normal build
-(docs/decomp-build.md); any two builds or settings can be compared the same way.
+"""compare.py RUN_A RUN_B [END]: legacy logic identity for two scripted runs (run_scenario.sh folders).
+Runs are aligned at the scenario origin. Hybrid 60 inputs are out of scope (exit 5), including with INTERP_OK=1.
 
 Compared per logic step (relative to the origin, 0 .. end*30):
   link    Link trace lines (procedure, position, speeds, angles, animation frame ...), real-time column dropped
@@ -15,6 +14,8 @@ import collections
 import os
 import re
 import sys
+
+from start_check import describe, hybrid_message, hybrid_on, interp_message, interp_on, start
 
 
 def origin(run):
@@ -87,14 +88,16 @@ def first_diff(a, b, label, show=2):
 def main():
     A, B = sys.argv[1], sys.argv[2]
     end = int(float(sys.argv[3]) * 30) if len(sys.argv) > 3 else None
+    for run in (A, B):
+        if hybrid_on(run):
+            print(hybrid_message(run))
+            return 5
     sa, sb = origin(A), origin(B)
     print("origin: %s step %s, %s step %s" % (A, sa, B, sb))
     if sa is None or sb is None:
         print("no origin (scenario did not start)")
         return 2
     # runs that load a portable state must have reached it the same way (start_check.py); START_CHECK=0 compares anyway
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from start_check import start, describe, interp_on, interp_message
     # comparison runs play at 30 fps (start_check.py); INTERP_OK=1 is for comparisons of interpolation itself
     # (interp_logic_identity.sh)
     if os.environ.get("INTERP_OK") != "1":

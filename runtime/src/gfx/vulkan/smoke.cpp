@@ -1,4 +1,5 @@
 #include "record_worker.h"
+#include "fork/bloom.h" // FORK
 #include "pass.h"
 #ifdef __ANDROID__
 #include "overlay/overlay.h"
@@ -191,9 +192,22 @@ void completed_scan_retention_check() {
  R.tv.buildingScan = std::make_unique<Surface>(std::move(next.s));
  next.s = {};
  R.tv.buildingScanDirty = true; R.tv.buildingScanSrgb = false;
+ // issue #1091: while a draw holds its descriptor sets (PendingPresentHold, draw.cpp) a pending pipeline must not
+ // present: that submits and activates the next slot, and the draw would bind the old slot's sets in the new one
+ const auto activation = R.submissions[R.activeSubmission].activation;
+ {
+  PendingPresentHold hold;
+  begin_pipeline_pending_frame();
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  present_completed_frame_while_pipeline_pending();
+ }
+ require(R.submissions[R.activeSubmission].activation == activation,
+         "a pending presentation inside a draw's descriptor binding changed the submission slot (#1091)");
  begin_pipeline_pending_frame();
  std::this_thread::sleep_for(std::chrono::milliseconds(20));
  present_completed_frame_while_pipeline_pending();
+ require(R.submissions[R.activeSubmission].activation != activation,
+         "pending presentation without a hold did not submit (the #1091 check above proves nothing)");
  require(R.frame == frame, "repeated presentation advanced guest frame state");
  require(read_image(*R.tv.scan, VK_IMAGE_ASPECT_COLOR_BIT, 4) == original,
          "pending presentation exposed or modified the next scan image");
@@ -212,7 +226,7 @@ void completed_scan_retention_check() {
   write_rgba_png(std::string(path) + "/repeated.png", 64, 64, repeated);
   write_rgba_png(std::string(path) + "/resumed.png", 64, 64, compose_offscreen(R.tv, 64, 64, false));
  }
- fprintf(stderr, "[renderer smoke] pending presentation retained completed pixels; next scan published only at swap\n");
+ fprintf(stderr, "[renderer smoke] pending presentation retained completed pixels, held back inside a draw's descriptor binding (#1091); next scan published only at swap\n");
 }
 void upload_arena_check() {
  const uint64_t before=draw_counters().uploadAllocations;
@@ -478,6 +492,10 @@ void depth_copy_check() {
 // the internal resolution once the chain has left it. After the chain has been idle (the pause
 // menu), its helper pass drawing a level first keeps the level as it is.
 void bloom_chain_size_check() {
+ // FORK: test both modes regardless of the user's saved setting.
+ auto& quality=fork_bloom::state;
+ const bool requested=quality.requested.exchange(false), active=quality.active.exchange(false);
+ const unsigned seen=quality.seen.exchange(0);
  set_res_scale(2);latch_res_scale();
  const gfx::SizeRequest chain=gfx::size_request(gfx::ProgramKind::BloomChain),
                         helper=gfx::size_request(gfx::ProgramKind::BloomHelper);
@@ -497,6 +515,21 @@ void bloom_chain_size_check() {
  require(find_or_create_surface(d,true)==level&&level->image==image,"the chain's helper pass after an idle chain resized a level");
  d.sizeRequest={};
  require(find_or_create_surface(d,true)==level&&level->image==image,"the helper pass did not renew the chain's claim");
+ // FORK: switch with the same live object, including a helper-first resume.
+ quality.requested=true;
+ quality.observe(fork_bloom::Extract);quality.observe(fork_bloom::Horizontal);
+ require(!quality.latch(),"partial shader coverage enabled high-res bloom");
+ quality.observe(fork_bloom::Vertical);
+ require(quality.latch(),"complete chain did not enable high-res bloom");
+ d.sizeRequest=helper;R.frame+=80;
+ require(find_or_create_surface(d,true)==level&&level->extent.width==180&&level->extent.height==99,
+         "3x bloom did not resize an existing level on resume");
+ d.sizeRequest=chain;quality.requested=false;
+ require(find_or_create_surface(d,true)==level&&level->extent.width==180,"bloom changed size mid-frame");
+ ++R.frame;quality.latch();
+ require(find_or_create_surface(d,true)==level&&level->extent.width==60&&level->extent.height==33,
+         "original bloom did not restore the console-sized level");
+ quality.seen=seen;quality.requested=requested;quality.active=active;
  set_res_scale(1);latch_res_scale();
  fprintf(stderr,"[renderer smoke] bloom chain targets keep the console's size until the chain leaves them\n");
 }

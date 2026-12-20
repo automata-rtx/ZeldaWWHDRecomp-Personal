@@ -1,8 +1,10 @@
-// Mouse movement is measured in points per camera logic step (30 Hz in every display mode).
+// Mouse movement is measured in points per input sample.
 #pragma once
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include "../camera_invert.h"
+#include "camera_swipe.h"
 
 namespace mods::camera_mouse {
 // Settings › Controls › Camera › Mouse camera: the sensitivity (degrees per mouse point, everywhere) and the
@@ -13,6 +15,26 @@ inline constexpr bool valid_sensitivity(double v) { return v >= kSensitivityMin 
 inline constexpr bool valid_first_person(double v) { return v >= kFirstPersonMin && v <= kFirstPersonMax; }
 // degrees per point in first person and the item aims
 inline constexpr float look_degrees_per_point(float sensitivity, float first_person) { return sensitivity * first_person; }
+// FORK: relative motion sampled before the game pass. Only a held
+// midpoint may leave an unread delta for the very next physical sample.
+struct Look {
+    float x = 0, y = 0;
+    uint64_t sample = 0;
+    uint32_t epoch = 0, player = 0, action = 0;
+    void record(float dx, float dy, uint64_t tick, uint32_t generation,
+                uint32_t id, uint32_t proc, bool missed) {
+        if (missed && sample + 1 == tick && generation == epoch && id == player && proc == action) {
+            dx += x;
+            dy += y;
+        }
+        *this = {dx, dy, tick, generation, id, proc};
+    }
+    void take(float& dx, float& dy) {
+        dx = x;
+        dy = y;
+        x = y = 0;
+    }
+};
 // HD procedure IDs from the item-aim initializers. 0x86..0x89 are boarding/sailing/paddling,
 // not aiming; 0x8A..0x8D are telescope/boomerang/hookshot/bow on the boat.
 inline constexpr bool aiming_item(uint32_t proc) {
@@ -30,6 +52,31 @@ inline float yaw_speed(float points, float sensitivity, double yaw_step) {
 inline float fallback_stick(float points) {
     return std::fmax(-1.0f, std::fmin(1.0f, points * 0.08f));
 }
+
+// FORK: procCannon applies dt to a stick rate. Convert integrated mouse
+// points to the equivalent 30 Hz input BEFORE clamping either axis.
+struct Cannon {
+    uint64_t sample = ~0ull;
+    float x = 0, y = 0;
+
+    bool apply(uint64_t key, bool half, float& dx, float& dy, float sensitivity,
+               bool invertX, bool invertY, float& lx, float& ly) {
+        const bool fresh = key != sample;
+        if (fresh) {
+            sample = key;
+            const float scale = sensitivity / camera_swipe::kNominalSensitivity * (half ? 2.f : 1.f);
+            x = fallback_stick(dx * scale) * camera_invert::mouse_yaw_sign(invertX);
+            y = fallback_stick(-dy * scale) * camera_invert::mouse_pitch_sign(invertY);
+            dx = dy = 0;
+        }
+        // Consume movement even when WASD or the physical stick wins.
+        if (std::fabs(lx) < .2f && std::fabs(ly) < .2f) {
+            lx = x;
+            ly = y;
+        }
+        return fresh;
+    }
+};
 
 // First person and every item aim (dCamera_c::CalcSubjectAngle 02506964, issue #558). Per step the game turns the
 // view by

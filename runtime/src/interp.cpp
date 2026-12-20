@@ -4,6 +4,7 @@
 #include "mods/achievements_host.h"
 #include "interp.h"
 #include "aspect.h"
+#include "gfx/taa.h"
 #include "interp_prerun_cams.h"
 #include "dsweep.h"
 #include "mods/story_native_restore_resume.h"
@@ -65,6 +66,7 @@ namespace interp {class NativeResumeBoundaryIssuer {public:static void after_ser
 #include "game_hooks.h"
 #if WWHD_DECOMP
 #include "t60/t60.h"  // true 60 Hz logic, decomp build: its steps ride on these passes
+#include "fork/hybrid_clock.h"  // FORK
 #include "t60/t60_draw.h"  // (converted processes drawn at the interpolated world's phase)
 #include "t60/t60_ui.h"  // (converted UI systems step on every step)
 #include "t60/t60_audio.h"  // (the sound system: once per 30 Hz frame, starts from every step)
@@ -92,8 +94,8 @@ namespace interp {class NativeResumeBoundaryIssuer {public:static void after_ser
 #ifdef WWHD_VK_SMOOTH
 #include "gfx/vulkan/frame_breakdown.h"
 #include "gfx/vulkan/smooth_defaults.h"
-#include "fade_hold.h"
 #endif
+#include "fade_hold.h"
 
 
 extern "C" {
@@ -155,6 +157,14 @@ static bool performance_reports() {
 // pacing::is_fps90). WWHD_INTERP_FPS=40|60|90|120|240 sets it at start (and switches interpolation on); it wins over the
 // saved choice and is not saved.
 using pacing::valid_fps;
+// FORK: keep the old mode and target intact for live A/B and settings saves.
+static bool hybrid_on() {
+#if WWHD_DECOMP
+    return fork::hybrid::active();
+#else
+    return false;
+#endif
+}
 static const int g_env_fps = [] { const char* e = getenv("WWHD_INTERP_FPS"); return e ? valid_fps(atoi(e)) : 0; }();
 static std::atomic<int> g_fps{g_env_fps ? g_env_fps : 60};
 // WWHD_TRUE60=1 (True 60 was retired): starts 60 fps frame interpolation like WWHD_INTERP=1
@@ -170,7 +180,20 @@ static std::atomic<bool> g_on{[] {
     }
     return e ? atoi(e) != 0 : g_env_fps != 0;
 }()};
-bool interp_on() { return g_on.load(std::memory_order_relaxed) && !mods::fast_forward_active(); }
+// FORK: settings can change on another thread between passes. Keep a started
+// true-logic frame alive through its final execute. mode() still reports
+// the user's selection to the settings UI.
+#if WWHD_DECOMP
+static std::atomic<bool> g_finish_frame{false};
+static std::atomic<bool> g_hybridBoot{false}; // FORK: no extra draws during initial loading
+#endif
+bool interp_on() {
+#if WWHD_DECOMP
+    if (g_finish_frame.load(std::memory_order_relaxed)) return true;
+    if (g_hybridBoot.load(std::memory_order_relaxed)) return false;
+#endif
+    return (hybrid_on() || g_on.load(std::memory_order_relaxed)) && !mods::fast_forward_active();
+}
 // the pass structure below: logic passes and in-between "hold" passes (frame interpolation)
 bool enabled() { return interp_on(); }
 int fps() { return g_fps.load(std::memory_order_relaxed); }  // the chosen rate
@@ -258,6 +281,9 @@ void set_vrr_chosen(bool on) {
 }
 static bool display_any_rate() { return display_vrr() || uneven_90(); }
 int output_fps() {
+#if WWHD_DECOMP
+    if (const int rate = fork::hybrid::output()) return rate; // FORK
+#endif
     const int f = fps();
     return pacing::cap_fps(f, display_hz(), present_vsync(), pacing::is_fps90(f) && display_hz() > 0 && display_any_rate());
 }
@@ -278,11 +304,17 @@ int in_between() { return interp_on() ? (fps40() ? 1 : output_fps() / 30 - 1) : 
 int frames_per_step() { return in_between() + 1; }
 // the drawn frame interval: two 59.94 Hz vsyncs over the frames of a step (16.68 ms at 60 fps), 1.5
 // vsyncs at 40 fps (25.03 ms)
-int64_t frame_ns() { return fps40() ? pacing::frame_40(2 * 16'683'333LL) : 16'683'333LL * 2 / std::max(1, frames_per_step()); }
+int64_t frame_ns() {
+    if (hybrid_on()) return 16'683'333LL * 60 / std::max(60, output_fps());
+    return fps40() ? pacing::frame_40(2 * 16'683'333LL) : 16'683'333LL * 2 / std::max(1, frames_per_step());
+}
 // the virtual vsync's ticks (quarter 59.94 Hz vsyncs) per drawn frame: 4 (30/60 fps), 6 (40),
 // 2 (120), 1 (240). 90 fps: 2, the 120 fps grid (3 frames, 8 ticks a step: step_ticks; the frames are spaced
 // evenly where they are presented, frame_interval_ns)
-uint32_t vsync_granule_ticks() { return fps40() ? 6 : fps90() ? 2 : interp_on() ? uint32_t(8 / std::max(2, frames_per_step())) : 4; }
+uint32_t vsync_granule_ticks() {
+    if (hybrid_on() && interp_on()) return 1; // FORK: host deadlines own display pacing
+    return fps40() ? 6 : fps90() ? 2 : interp_on() ? uint32_t(8 / std::max(2, frames_per_step())) : 4;
+}
 static const char* fps_name(int f) { return f == 240 ? "240 fps" : f == 120 ? "120 fps" : f == 90 ? "90 fps" : f == 40 ? "40 fps" : "60 fps"; }
 // 40 fps looks even only on a 40, 80 or 120 Hz display (pacing::even_on_display); elsewhere the
 // frames are shown for 1 and 2 refreshes in turn. They are still drawn (the game logic is the same);
@@ -336,12 +368,13 @@ void set_mode(int m) {
         m = 1;
     }
     if (m) framegen::set_chosen(false);  // (one 60 fps mode at a time: 60 fps (generated) goes)
-    g_on = false;
     if (m == 1) set_enabled(true);
+    else g_on = false;  // FORK: avoid transiently disabling the schedule during rate changes
 }
 // menus and the 6 key: frame interpolation at f on, or off if it is on at f already
 void toggle_fps(int f) {
 #if WWHD_DECOMP
+    fork::hybrid::disable(); // FORK
     if (t60::requested_n() > 1) {
         t60::request_n(1);
         set_fps(f);
@@ -358,6 +391,7 @@ void toggle_fps(int f) {
 }
 #if WWHD_DECOMP
 void set_true_logic(int n) {
+    fork::hybrid::disable(); // FORK
     t60::request_n(n);
     if (n <= 1) return;
     framegen::set_chosen(false);
@@ -368,6 +402,7 @@ void set_true_logic(int n) {
 // the frame rate shown in titles and the overlay: "30 fps", "60 fps", "90 fps", "120 fps", "240 fps"
 // (with the rate capped to the display: "240 fps (120 shown)")
 const char* mode_name() {
+    if (hybrid_on()) return "Hybrid 60 Hz";
     if (mode() != 1) return "30 fps";
     const int f = fps(), out = output_fps();
     if (out < f) return f == 240 ? (out == 120 ? "240 fps (120 shown)" : "240 fps (60 shown)") : f == 90 ? "90 fps (60 shown)" : "120 fps (60 shown)";
@@ -381,6 +416,7 @@ uint32_t effective_swap_interval(uint32_t game) { return enabled() ? std::max<ui
 // a logic step on the virtual vsync, in ticks: the frames of a step at their swap interval (8 for the
 // game's swap interval of 2; at 40 fps 8 as well, not frames x granule)
 uint64_t step_ticks(uint32_t game) {
+    if (hybrid_on() && interp_on()) return 8ull * effective_swap_interval(game);
     return fps40() || fps90() ? 8ull * effective_swap_interval(game) : uint64_t(frames_per_step()) * effective_swap_interval(game) * vsync_granule_ticks();
 }
 
@@ -483,7 +519,19 @@ uint64_t g_record_passes = 0;  // counts record passes (record generation of the
 // a head blended from another step than its body).
 bool g_exact_step = false;
 // this pass is a blended hold pass (no logic, drawn at pass_t())
-bool blended_hold() { return g_hold && g_phase < g_step_n; }
+#if WWHD_DECOMP
+static fork::hybrid::Clock hybridClock;
+#endif
+// FORK: an arbitrary-rate window can end between two samples. Use the
+// existing blended-record path to capture exact endpoints on its last draw.
+static bool hybrid_fractional_end() {
+#if WWHD_DECOMP
+    return hybrid_on() && hybridClock.initialized && g_hold && g_phase == g_step_n && fork::hybrid::window.partial();
+#else
+    return false;
+#endif
+}
+bool blended_hold() { return g_hold && (g_phase < g_step_n || hybrid_fractional_end()); }
 // last camera state that was drawn normally, per camera process; the snap decision of the step
 // (slots: camera::history_slot, interp_camera.h)
 struct Prev {
@@ -491,6 +539,8 @@ struct Prev {
     uint64_t used = 0;         // when the slot was last asked for (history_slot; 0 = unused)
     float last_step = 0;       // the camera's movement over its previous step (cam_snap)
     int dist_mode = camera::kDistSnap;  // what the step's 10 % distance rule does (decided with the snap)
+    float prev_len = NAN;      // the eye-centre distance of the exact step before the last one (continuous_distance)
+    uint64_t prev_len_step = 0;  // the logic step it was recorded on
     float trim = 0;            // letterbox height (dCamera_c mTrimHeight) at the exact step
     CamState drawn{};          // the camera as camera_draw drew it on pass drawn_pass (blended or exact)
     uint64_t drawn_pass = ~0ull;
@@ -559,6 +609,9 @@ pacing::Fractions40 g_frac40;
 // the record pass, an exact step and without interpolation (40 fps logic passes: Fractions40)
 float pass_t() {
     if (!enabled()) return 1.0f;
+#if WWHD_DECOMP
+    if (hybrid_on() && hybridClock.initialized) return fork::hybrid::window.fraction(g_hold ? g_phase : 0);
+#endif
     if (g_step40 && !g_hold) return g_t40;
     return pacing::pass_fraction(g_hold ? g_phase : 0, g_step_n, g_exact_step);
 }
@@ -578,12 +631,12 @@ double t60_camera_world_time() { return g_t60_cam_w_pass == g_passes ? g_t60_cam
 bool g_record_logic = false;
 // the step's exact state is drawn and recorded (the "before" of the next step's blended frames): the
 // record pass, or an exact record logic pass at 40 fps
-bool record_pass() { return (g_hold && g_phase >= g_step_n) || (g_record_logic && g_exact_step); }
+bool record_pass() { return (g_hold && g_phase >= g_step_n && !hybrid_fractional_end()) || (g_record_logic && g_exact_step); }
 bool view_drawn_this_pass() { return g_view_pass == g_passes; }  // j3dSys's view is this pass's camera's
 // a blended record pass (40 fps): drawn blended, its step recorded for the next step's frames. Its
 // records are stamped hold_pass_count() + 1 (record_stamp): the count goes up when the next pass
 // starts (g_record_pending), so that this pass's blends still see the records from before it.
-bool record_blended() { return g_record_logic && !g_exact_step; }
+bool record_blended() { return (g_record_logic && !g_exact_step) || hybrid_fractional_end(); }
 bool g_record_pending = false;
 uint64_t record_stamp() { return g_record_passes + (record_blended() ? 1 : 0); }
 // Gates that step a value once per logic step and leave the pass's blend of it in guest memory
@@ -839,10 +892,11 @@ extern "C" void hook_024FFC40(Cpu* c) {
     const uint32_t cam = c->r[3];
     g_last_camera.store(cam, std::memory_order_relaxed);
     camera_draw(c);
+    taa::camera_drawn(cam);  // (temporal anti-aliasing: this pass's sub-pixel jitter, gfx/taa.h)
     editor::camera_drawn(cam);
     // 60 fps (generated, framegen.h; only while WWHD_FRAMEGEN=1): the camera this frame's scene is drawn
     // with; the renderer makes no in-between frame while another mode already does
-    if (framegen::requested())
+    if (framegen::requested() || render::taa())
         framegen::camera_drawn(cam, (interp::interp_on() ? framegen::kInterp : 0u) |
                                         (mods::fast_forward_active() ? framegen::kFastForward : 0u));
 }
@@ -1120,6 +1174,15 @@ void interp_tevstr_keep(uint32_t tevstr) {
     // pairs). N = 1 / the tick30 step: never here (g_tick: unchanged). Negative control WWHD_T60_TEVKEEP_NEGCTRL=1.
     static const bool negctrl = getenv("WWHD_T60_TEVKEEP_NEGCTRL") && atoi(getenv("WWHD_T60_TEVKEEP_NEGCTRL"));
     if (!negctrl && wwhd_t60_tick30 && !t60::tick30()) return;
+    // FORK: these enemies set their own light only on the first step.
+    // Restoring its pre-execute bytes on the next picture
+    // alternates the new light with stale lighting even without a hit.
+    if (wwhd_t60_exec_logic && !wwhd_t60_exec_draw && t60::sub_step() && hybrid_on() &&
+        tevstr == wwhd_t60_exec_proc + 0x110) { // fopAc_ac_c::tevStr
+        const uint16_t profile = ld16(wwhd_t60_exec_proc + 0x0E); // base_process_class::mProfName
+        if (profile == 0xBD || profile == 0xBC) return; // Bokoblin, Moblin
+        if (profile == 0xD7 || profile == 0xF7) return; // Keese, Miniblin
+    }
 #endif
     for (const auto& k : g_tev_kept)
         if (k.addr == tevstr) return;
@@ -1426,13 +1489,16 @@ static void camera_draw_body(Cpu* c) {
                 p->snap_step = g_logic_steps;
                 const float la = camera::dist(p->s.eye, p->s.center), lb = camera::dist(cur.eye, cur.center);
                 const camera::StepInfo info = step_info(cam, g_logic_steps);
-                p->dist_mode = camera::distance_mode(info, dist_rule_mode(), wall_blend(), la, lb);
+                p->dist_mode = camera::distance_mode(info, dist_rule_mode(), wall_blend(), la, lb,
+                                                     p->prev_len_step + 1 == g_logic_steps ? p->prev_len : NAN);
+                p->prev_len = la, p->prev_len_step = g_logic_steps;  // (the next step's distance before a)
                 static int dist_trace = getenv("WWHD_INTERP_CAM_DIST_TRACE") ? atoi(getenv("WWHD_INTERP_CAM_DIST_TRACE")) : 0;
                 if (dist_trace > 0 && !p->snap && camera::distance_jump(la, lb)) {
                     dist_trace--;
                     LOG("[interp] camera %08X step %llu: distance %.1f -> %.1f (%s)", cam, (unsigned long long)g_logic_steps, la, lb,
                         p->dist_mode == camera::kDistSnap   ? "drawn exactly: collision pull-in or event camera"
                         : p->dist_mode == camera::kDistNear ? "blended at the nearer distance: along a wall"
+                        : info.pulled                       ? "blended: along a wall, evenly"
                                                             : "blended");
                 }
             }
@@ -2029,6 +2095,12 @@ void ss_reset() {
         std::lock_guard<std::mutex> lk(g_ubo_mu);
         g_ubo_done.clear();
     }
+#if WWHD_DECOMP
+    g_finish_frame.store(false, std::memory_order_relaxed);  // FORK: the loaded state replaces the old frame
+    t60::reset_pair();
+    g_record_pending = false;
+    hybridClock = {};
+#endif
     g_record_passes += 8;  // step-stamped histories (models, effects) no longer match
     g_hold_next = false;
     g_phase = 0;
@@ -2073,7 +2145,7 @@ static bool paced() { return paced_flag(fps()).load(std::memory_order_relaxed); 
 bool paced_interpolation() { return paced(); }  // at the current frame rate
 // the step schedule of paced interpolation is in use (gx2_core.cpp step slots): Keep game speed on
 // at the current rate and frame interpolation on
-bool paced_step_schedule() { return paced() && interp_on(); }
+bool paced_step_schedule() { return !hybrid_on() && paced() && interp_on(); }
 bool paced_interpolation_at(int f) { return paced_flag(f).load(std::memory_order_relaxed); }
 // Where each value came from, for the log (players' logs show which one they play with): the
 // platform's default, WWHD_INTERP_PACED, the saved setting or a change in the settings overlay.
@@ -2160,6 +2232,7 @@ bool even_pacing() { return g_even_pacing; }
 // platform (11.1 ms apart where presented), unless WWHD_INTERP_EVEN_PACING=0 turns even pacing off
 static bool even_pacing_now() { return g_even_pacing || (!g_env_even && fps90()); }
 int64_t frame_interval_ns() {
+    if (hybrid_on()) return 0; // FORK: don't queue a second pacing delay on Vulkan
     static bool logged = false, logged90 = false;
     if (!logged) {
         logged = true;
@@ -2204,7 +2277,51 @@ static void restart_fast_forward_pacing(bool active) {
     g_resume_step = !active && interp_on();
     gx2::drop_step_slot();
 }
+// FORK: physics and presentation have independent deadlines. Keep the
+// game-thread handoff to the painter evenly paced. Never count an intentional
+// wait as work when selecting next window's render budget.
+#if WWHD_DECOMP
+static void hybrid_wait(int64_t deadline) {
+    if (deadline) {
+        using namespace std::chrono;
+        const auto now = pace_clock::now();
+        const auto until = pace_clock::time_point(duration_cast<pace_clock::duration>(nanoseconds(deadline)));
+        if (now < until) {
+            threads::park_sleep_until(until);
+            if (hybridClock.started)
+                hybridClock.started += duration_cast<nanoseconds>(pace_clock::now() - now).count();
+        }
+    }
+}
+#endif
+
+static void hybrid_release_picture() {
+#if WWHD_DECOMP
+    hybrid_wait(hybridClock.release);
+    hybridClock.release = 0;
+#endif
+}
+
 static void paced_pass_start() {
+#if WWHD_DECOMP
+    if (hybrid_on() && interp_on()) {
+        using namespace std::chrono;
+        const auto ns = [] { return duration_cast<nanoseconds>(pace_clock::now().time_since_epoch()).count(); };
+        // FORK: one presentation schedule owns every slot of the window.
+        g_exact_step = false;
+        const auto now = ns();
+        hybridClock.finish(now);
+        int cap = fork::hybrid::output();
+        if (present_vsync() && display_hz() >= 60) cap = std::min(cap, int(display_hz()));
+        const int slot = g_hold_next ? g_phase + 1 : 0;
+        auto& window = fork::hybrid::window;
+        const auto picture = hybridClock.begin(now, cap, slot, window);
+        const auto due = hybridClock.dispatch(picture, slot, window);
+        if (now < due) threads::park_sleep_until(pace_clock::time_point(duration_cast<pace_clock::duration>(nanoseconds(due))));
+        hybridClock.started = ns();
+        return;
+    }
+#endif
     bool& previousRecord = g_previous_record;
     if (!paced() || !interp_on()) { g_exact_step = false; previousRecord = false;
         if (mods::fast_forward_active()) { g_wait_step = g_drop_lead = false; g_last_entry = {}; g_last_logic = {}; }
@@ -2343,6 +2460,14 @@ static int sticky_steps() {
 static pacing::StickyCount g_sticky;
 static int sticky_in_between(int n) { return g_sticky.plan(n, sticky_steps()); }
 static int plan_step() {
+#if WWHD_DECOMP
+    if (hybrid_on()) {
+        g_step40 = false;
+        g_step_holds = 0;
+        g_step_capacity = fork::hybrid::window.count - 1;
+        return g_step_capacity;
+    }
+#endif
     if (fps40()) return plan_step_40();
     g_step40 = false;
     g_step_capacity = std::max(1, in_between());
@@ -2406,6 +2531,16 @@ static pacing::Next t60_pacing(int phase, pacing::Next next) {
 // pacing::next_pass). At 60 fps (one in-between pass, the record pass) it is drawn when it fits,
 // otherwise dropped.
 static void after_pass(int phase) {
+#if WWHD_DECOMP
+    if (hybrid_on()) {
+        // FORK: the window already budgeted presentation work. Never
+        // discard its physical midpoint or leave a blended pose unrecorded.
+        g_hold_next = phase < g_step_n;
+        g_previous_record = !g_hold_next;
+        g_wait_step = g_drop_lead = false;
+        return;
+    }
+#endif
     const bool pacing = paced() && interp_on();
     if (phase > 0) g_step_holds++;
     if (phase >= g_step_n) {  // the record pass ended the step
@@ -2633,8 +2768,53 @@ extern "C" void hook_0203593C(Cpu* c) {
     mods::hud_service(c);  // the boost bar and climb wheel fade out over the game's menus, events, messages; the
                            // item menu's focus watch and #336 stop-gap (hud_gate.cpp)
     const bool was_fast_forward = mods::fast_forward_active();
-    mods::fast_forward_service();
+#if WWHD_DECOMP
+    // FORK: entering fast-forward drops all outstanding passes. Wait for the frame boundary.
+    if (!g_finish_frame.load(std::memory_order_relaxed))
+#endif
+        mods::fast_forward_service();
     const bool ff_transition = was_fast_forward != mods::fast_forward_active();
+#if WWHD_DECOMP
+    // FORK: hidden scenario only. Exercise the same request as F1 during
+    // a window, including a non-integer display ratio and a return to N=4.
+    static const bool testSwitch = getenv("WWHD_TEST_HYBRID_SWITCH") && getenv("WWHD_NO_HOST_INPUT") &&
+                                   getenv("WWHD_HIDDEN_WINDOWS") && getenv("WWHD_TEST_ORIGIN");
+    if (testSwitch && test_aids::origin_step() && g_logic_steps >= test_aids::origin_step()) {
+        const auto frame = g_logic_steps - test_aids::origin_step();
+        if (frame == 30) fork::hybrid::request(true, 120);
+        if (frame == 90) fork::hybrid::request(true, 144);
+        if (frame == 150) fork::hybrid::disable();
+        if (frame == 210) fork::hybrid::request(true, 120);
+    }
+    // FORK: switch display schedules only before slot zero. The incoming
+    // tick still closes the previous game interval using its original owner.
+    // FORK: running extra passes before the first scene timer tick can
+    // starve startup work. Use the same boot marker as savestate.cpp.
+    static bool bootComplete = false;
+    if (!g_hold_next && !bootComplete) {
+        bootComplete = ld32(GD(0x101FF560)) != 0;
+        g_hybridBoot.store(!bootComplete && fork::hybrid::requested(), std::memory_order_relaxed);
+    }
+    const bool hybridChanged = !g_hold_next && bootComplete && fork::hybrid::latch();
+    // FORK: a completed window already recorded the exact endpoint, even
+    // at a fractional cap. Keep it when switching between interpolated
+    // modes. Otherwise True 120 jumps to the next tick and holds it.
+    const bool keepRecord = hybridChanged && !ff_transition && interp_on() && g_previous_record;
+    if (hybridChanged) {
+        hybridClock = {};
+#ifdef WWHD_DECOMP_FAST
+        (void)drawoff::take_flip_wait_ns();
+#endif
+        restart_fast_forward_pacing(false);
+        g_previous_record = keepRecord;
+        LOG("[hybrid] %s, output cap %d", hybrid_on() ? "fixed 60" : "off", fork::hybrid::fps());
+        if (testSwitch) LOG("[hybrid-test] switch after %llu", (unsigned long long)g_logic_steps);
+    }
+    if (ff_transition) hybridClock = {};
+#else
+    constexpr bool hybridChanged = false;
+    constexpr bool keepRecord = false;
+#endif
     g_passes++;
     // test aid: WWHD_INTERP_AT_STEP=n switches interpolation on after n frames
     static uint64_t passes = 0;
@@ -2655,7 +2835,7 @@ extern "C" void hook_0203593C(Cpu* c) {
 #endif
     paced_pass_start();
     game_hooks::new_pass();
-    if (ff_transition) {
+    if (ff_transition || (hybridChanged && !keepRecord)) {
         for (auto& p : g_prev) p = Prev{};
         g_models.clear();
         g_record_passes += 8;
@@ -2710,6 +2890,7 @@ extern "C" void hook_0203593C(Cpu* c) {
         g_phase++;
         g_hold = true;
         g_hold_frame = true;
+        if (hybrid_fractional_end()) g_record_pending = true; // FORK
         PassTimer timer(record_pass() ? 2 : 1);
         if (record_pass()) {
             g_record_passes++;
@@ -2717,6 +2898,9 @@ extern "C" void hook_0203593C(Cpu* c) {
         }
 #if WWHD_DECOMP
         t60::pass_begin(true, true, g_phase, g_step_n + 1, g_logic_steps);  // (a step of true 60, or a plain in-between pass)
+        // FORK: the first render-only pass may already have committed N.
+        if (t60::sub_step() || (hybrid_on() && t60::active()))
+            g_finish_frame.store(true, std::memory_order_relaxed);
         t60::draw::pass_start(g_passes);
         // (a step of true 60: its converted processes execute on this pass and see the exact values; the blends go in
         // when the play scene's draw starts, interp_fx.cpp fx_hold_blend_deferred)
@@ -2763,6 +2947,7 @@ extern "C" void hook_0203593C(Cpu* c) {
         g_in_frame = false;
         passlog::end_pass(g_passes, g_logic_steps, true, g_phase, g_step_n + 1, pass_t(), (double)g_logic_steps - 1.0 + pass_t());
         g_hold_frame = false;
+        hybrid_release_picture(); // FORK
         after_pass(g_phase);
         g_hold = false;
         return;
@@ -2793,7 +2978,12 @@ extern "C" void hook_0203593C(Cpu* c) {
         g_in_frame = false;
         passlog::end_pass(g_passes, g_logic_steps, false, 0, g_step_n + 1, pass_t(), (double)g_logic_steps - 1.0 + pass_t());
     }
+    hybrid_release_picture(); // FORK
     g_record_logic = false;
+#if WWHD_DECOMP
+    g_finish_frame.store(false, std::memory_order_relaxed);  // FORK: all steps accounted for
+    if (!enabled()) { g_hold_next = false; return; }
+#endif
     after_pass(0);  // g_hold_next: an in-between pass follows (always, unless paced)
     static uint64_t n = 0, t0 = timebase::now(), f0 = 0;
     if (++n % 300 == 0) {
@@ -3365,9 +3555,7 @@ bool t60_frame_work_pass() {
 }
 // True 60 fps input: the controller reads the GamePad at the start of every pass that runs a logic step
 bool t60_input_step() {
-    if (!enabled()) return true;
-    if (t60::selected_n() <= 1) return !g_hold_next;  // (N = 1, see t60_input_pass)
-    return t60::next_pass_step(true, g_hold_next, g_hold_next ? g_phase + 1 : 0, g_step_n + 1);
+    return hybridClock.inputStep(enabled(), g_hold_next, g_phase, g_step_n + 1, g_in_frame, hybrid_wait);
 }
 // test aid WWHD_T60_TEST_INPUT_STEP: the controller read's step position in its frame (t60.h)
 double input_step_offset() {
@@ -3398,7 +3586,7 @@ extern "C" __attribute__((visibility("default"))) int wwhd_t60_input_step() { re
 static bool se_held() {
 #if WWHD_DECOMP
     if (t60::sub_step() && g_in_execute) return false;
-    if (t60::audio::se_step_logic()) return false;  // (a converted UI system's step: t60/t60_audio.h SE)
+    if (t60::audio::se_step_logic()) return false;  // FORK: UI or Hybrid collision callback (t60_audio.h)
 #endif
     return interp::g_hold;
 }
@@ -3598,10 +3786,11 @@ static void with_drawn_camera(Cpu* c, void (*orig)(Cpu*), const char* what, std:
     if (sky_slot >= 0) {
         const float* drawn_eye = g_prev[sky_slot].drawn.eye;
         const float* exact_eye = exact[sky_slot].eye;
-        // the step's record pass (not a 40 fps blended one) keeps its offsets; the passes of the next
-        // step until its record pass (same hold pass count) draw between them and their own
-        const bool record = display_record() && !display_record_blended();
-        const bool blend = history && !record && !display_record_blended() && history->stamp == g_record_passes;
+        // FORK: at fractional rates the last draw is both a sample of
+        // the old interval and the source of the next exact sky offsets.
+        const bool partial = hybrid_on() && display_record_blended();
+        const bool record = display_record() || partial;
+        const bool blend = history && (partial || (!record && !display_record_blended())) && history->stamp == g_record_passes;
         const float t = display_t();
         int k = 0;
         for (const SkyPoints& sp : points)
@@ -3612,14 +3801,15 @@ static void with_drawn_camera(Cpu* c, void (*orig)(Cpu*), const char* what, std:
                     saved[n_saved++] = ld32(a + 4 * i);
                     v[i] = (float)ldf32(a + 4 * i) - exact_eye[i];  // the offset from the exact eye
                 }
-                if (record && history) for (int i = 0; i < 3; i++) history->offset[k][i] = v[i];
-                else if (blend && k < history->n) camera::sky_offset_blend(v, history->offset[k], t);
+                const float endpoint[] = {v[0], v[1], v[2]};
+                if (blend && k < history->n) camera::sky_offset_blend(v, history->offset[k], t);
+                if (record && history) for (int i = 0; i < 3; i++) history->offset[k][i] = endpoint[i];
                 for (int i = 0; i < 3; i++) v[i] += exact_eye[i];
                 camera::sky_follow_eye(v, drawn_eye, exact_eye);
                 for (int i = 0; i < 3; i++) stf32(a + 4 * i, v[i]);
             }
         if (record && history) {
-            history->stamp = g_record_passes;
+            history->stamp = display_record_stamp();
             history->n = k;
         }
     }

@@ -1,4 +1,10 @@
 #include "../gamepad_backdrop.h"
+#include "fork/character_light.h" // FORK
+#include "fork/bloom.h" // FORK
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+#include "fork/hybrid.h" // FORK
+#include "fork/hybrid_present.h"
+#endif
 #include "latency_test.h"
 #include "gamepad_backdrop.h"
 #include "background_shaders.h"
@@ -40,6 +46,7 @@ extern "C" int __llvm_profile_write_file(void);
 #include "pass.h"
 #include "rendering_path.h"
 #include "stereo.h"
+#include "leiasr_present.h"
 #include "../hdr.h"
 #include "serial_pipelines.h"
 #include "bc_decoder_choice.h"
@@ -77,6 +84,7 @@ extern "C" int __llvm_profile_write_file(void);
 #include "present.h"
 #include "present_worker.h"
 #include "reproj.h"
+#include "hud_layout.h"
 #include "hidden_tv.h"  // WWHD_VK_SKIP_HIDDEN_TV (gpusave, on by default)
 #include "android_isolated_presenter.h"
 #include "presentation_queue.h"
@@ -858,7 +866,9 @@ static UploadSlice upload_slice(VkDeviceSize& size, VkDeviceSize& alignment, boo
   size = std::max<VkDeviceSize>(size,16);
   alignment = std::max<VkDeviceSize>(alignment,4);
   auto slice = [&](Renderer::UploadBlock& block) {
-    VkDeviceSize offset = ((block.used + alignment - 1) / alignment) * alignment;
+    VkDeviceSize offset = (alignment & (alignment - 1)) == 0
+        ? ((block.used + alignment - 1) & ~(alignment - 1))
+        : (((block.used + alignment - 1) / alignment) * alignment);
     if (offset > block.buffer.size || size > block.buffer.size - offset)
       return UploadSlice{};
     block.used = offset + size;
@@ -1299,6 +1309,9 @@ bool transition_image(Surface *s, VkImageLayout layout,
 #ifdef WWHD_DECOMP_FAST
   if (cheapib::g_b1_capturing) cheapib::b1_note_image(s);  // (cheapib b1: layouts before and after a captured call)
 #endif
+  if (!narrow_barriers() && s->layout == layout &&
+      layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL && access == VK_ACCESS_SHADER_READ_BIT)
+    return false;
   const bool conservativePassBreak = s->layout != layout ||
       layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || access != VK_ACCESS_SHADER_READ_BIT;
   if (conservativePassBreak) stereo_release_texture(s);  // a texture both eyes sample
@@ -1663,6 +1676,13 @@ static void submit(VkSemaphore wait = VK_NULL_HANDLE,
     activate_submission(R.activeSubmission);
   }
 }
+#ifdef _WIN32
+void submit_before_external_work() {
+  const size_t slot = R.activeSubmission;
+  submit(VK_NULL_HANDLE, VK_NULL_HANDLE, true);
+  resolve_retained_submission(R.submissions[slot]);
+}
+#endif
 unsigned submission_pool_slots() { return submissionPoolSlots; }
 void peek_submitted() { peekSubmission = lastSubmissionSerial; }
 void peek_retire() {
@@ -1732,6 +1752,13 @@ static int64_t framegenDue = 0;
 static interp::pacing::EvenSchedule evenSchedule;
 static uint32_t evenPresentInterval = 0;  // of the frame being swapped (ns; 0: no schedule)
 static bool evenPresentHold = false, evenPresentSwap = false;
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+// FORK: only the primary present inside swap() can take part. Never sample
+// held, generated or pipeline-repeat pictures, or game-thread pass state.
+static fork::hybrid::Presentation hybridTV;
+static bool hybridSample = false;
+static int64_t hybridAcquireNs = 0;
+#endif
 static uint64_t evenFrames = 0, evenHeldPresents = 0, evenForcedPresents = 0, evenHeldNs = 0;
 static int64_t even_now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2958,7 +2985,17 @@ static VkResult queue_present(Screen &s, VkSwapchainKHR swapchain, uint32_t inde
 #endif
     std::lock_guard<std::mutex> queueLock(graphics_queue_mutex());
     send_hdr_metadata(s, swapchain);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    // FORK: time just the driver call, after any worker/lock waits.
+    const int64_t start = evenPresentSwap && hybridSample && &s == &R.tv ? even_now_ns() : 0;
+#endif
     VkResult result=vkQueuePresentKHR(R.queue, &pi);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (start && result == VK_SUCCESS) {
+      const auto end = even_now_ns();
+      hybridTV.shown(end, hybridAcquireNs, end - start);
+    }
+#endif
 #ifdef __ANDROID__
     if(secondary)result=secondary_present_result(result);
 #endif
@@ -3026,6 +3063,9 @@ static bool present(Screen &s) {
   if (&s == &R.tv && quest_theater::active() && !quest_theater::visible()) return false;
 #endif
   if (&s == &R.tv) present_held(true);  // the previous frame, if it is still held
+#ifdef _WIN32
+  if (&s == &R.tv) leiasr_frame();
+#endif
   if (handoff_trace::enabled()) handoff_trace::set_producer_frame(R.frame);
   if (presentObservation && &s == &R.tv) poll_present_observer();
   if(active_deferred_commands) {
@@ -3144,6 +3184,15 @@ static bool present(Screen &s) {
   // The GamePad may run at a different refresh rate or stop consuming images
   // entirely. Never wait for its compositor on the main render thread.
   const bool secondary = &s == &R.drc;
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+  // FORK: before reserving a semaphore or acquiring an image. A skipped
+  // present still reaches swap's normal flush, retirement and R.completed.
+  using Presentation = fork::hybrid::Presentation;
+  const bool sample = evenPresentSwap && hybridSample && !secondary;
+  const auto action = sample ? hybridTV.begin(fork::hybrid::epoch(), s.swapchainGeneration,
+                                              R.frame, even_now_ns()) : Presentation::wait;
+  if (action == Presentation::skip) return false;
+#endif
   AsyncPresentState &ap = asyncPresent[&s == &R.tv ? 0 : 1];
 #ifdef __ANDROID__
   SecondaryPresentFence* presentFence=nullptr;
@@ -3244,15 +3293,29 @@ static bool present(Screen &s) {
 #ifdef WWHD_VK_SMOOTH
     const frame_breakdown::Scope acquirePart(&s == &R.tv ? frame_breakdown::Acquire : frame_breakdown::kParts);  // (frame_breakdown.h)
 #endif
-    const auto result = vkAcquireNextImageKHR(R.device, s.swapchain, present_acquire_timeout(secondary),
+    uint64_t timeout = present_acquire_timeout(secondary);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    // FORK: use the existing NOT_READY/TIMEOUT path. Once acquired, always
+    // consume the semaphore, submit and present the image as usual.
+    if (action == Presentation::poll) timeout = 0;
+    const int64_t start = sample ? even_now_ns() : 0;
+#endif
+    const auto result = vkAcquireNextImageKHR(R.device, s.swapchain, timeout,
                                 acquireSemaphore, VK_NULL_HANDLE, &index);
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (sample) hybridAcquireNs = even_now_ns() - start;
+#endif
     if (handoff_trace::enabled()) handoff_trace::emit(handoff_trace::Lane::Producer, handoff_trace::Kind::AcquireEnd, 0, R.frame, &s == &R.tv ? 1 : 2, uint64_t(int64_t(result)));
     return result;
   }, rprof::kWaitAcquire);
   // No image was acquired and the semaphore remains unsignalled. Leave it
   // available for another frame; submitting a wait here would deadlock.
-  if (ar == VK_NOT_READY || ar == VK_TIMEOUT)
+  if (ar == VK_NOT_READY || ar == VK_TIMEOUT) {
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+    if (sample) hybridTV.unavailable(); // FORK
+#endif
     return false;
+  }
   if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
     s.resize = true;
     return false;
@@ -3543,7 +3606,10 @@ void hidden_tv_materialize(const char* why) {
 }
 static void copy_to_scan_now(uint32_t cb, uint32_t target) {
   Surface *src = surface_from_color_buffer(cb);
-  if (target == 4 && !stereoEye) gamepad_backdrop_scan(src);
+  if (target == 4 && !stereoEye) {
+    gamepad_backdrop_scan(src);
+    reproj::gamepad_scan_source(src);  // (Off-TV Play's game picture, #988)
+  }
   copy_surface_to_scan(src, target);
 }
 static void copy_surface_to_scan(Surface* src, uint32_t target) {
@@ -3628,9 +3694,17 @@ static void copy_surface_to_scan(Surface* src, uint32_t target) {
   resample(src, s.buildingScan.get(), 1);
   // sharpening and colour saturation (#746): a TV picture without a HUD layout this frame (cutscenes, the
   // title, stereo 3D eyes) gets them on its scan, the whole picture, after FXAA (done here too, then)
-  if (target != 4 && render::post_color_active() && src->postFrame != R.frame &&
-      reproj::color_scan(s.buildingScan.get(), render::fxaa_before_hud() && !s.buildingScan->smoothed))
+  // (SMAA, #1033: such a picture is smoothed here too, the window composition has no SMAA of its own)
+  if (target != 4 && (render::post_color_active() || (render::smaa_before_hud() && !s.buildingScan->smoothed)) &&
+      src->postFrame != R.frame &&
+      reproj::color_scan(s.buildingScan.get(), (render::fxaa_before_hud() || render::smaa_before_hud()) && !s.buildingScan->smoothed))
     s.buildingScan->smoothed = true;
+  // Off-TV Play (One screen mode, #988; hud_layout.h): the game picture is on the GamePad scan. Without its own HUD
+  // point this frame (reproj.cpp layout) it gets sharpening and colour saturation here, on the whole picture.
+  // (Anti-aliasing stays the window composition's there, as before.)
+  if (target == 4 && render::post_color_active() && src->postFrame != R.frame &&
+      hud_layout::gamepad_game_picture(src->width, src->height))
+    reproj::color_scan(s.buildingScan.get(), false, "the GamePad picture, whole");
   if (target & 1)
     draw_mod_overlay(*s.buildingScan,s.buildingScanDisplayExtent);
   mark_gpu_written(s.buildingScan.get());
@@ -3890,7 +3964,23 @@ void begin_pipeline_pending_frame() {
     nextPipelineRepeatNs = std::max(nextPipelineRepeatNs, stutter::now() + uint64_t(16666667));
   }
 }
+int pending_present_hold_test() {
+  static const int value = [] {
+    const char* e = std::getenv("WWHD_TEST_1091_NO_HOLD");
+    const int v = e && *e ? std::atoi(e) : 0;
+    if (v) LOG("[vulkan] test: WWHD_TEST_1091_NO_HOLD=%d (a draw's descriptor binding does not hold back pending presentation%s)",
+               v, v >= 2 ? ", and crossed sets are bound" : "");
+    return v;
+  }();
+  return value;
+}
 void present_completed_frame_while_pipeline_pending() {
+  // a draw between its descriptor sets and their bind: no submission boundary now (PendingPresentHold, #1091)
+  if (pending_present_held()) {
+    static bool logged = false;
+    if (!logged) { logged = true; LOG("[vulkan] a pending pipeline inside a draw's descriptor binding: no repeated frame until the draw is bound (#1091)"); }
+    return;
+  }
   if(active_deferred_commands)active_deferred_commands->finish_exact();
   const auto started = stutter::now();
   if (!completedPresentPlanValid || started < nextPipelineRepeatNs) return;
@@ -4232,6 +4322,16 @@ void swap() {
     swapPhaseTiming[0].ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now()-swapPhaseStarted).count();
   }
+#if WWHD_DECOMP && defined(_WIN32) && defined(WWHD_SDL_HOST)
+  // FORK: keep the original path for overlays (including guest HUD textures),
+  // screenshots, present observation, multiple windows and other present modes.
+  hybridSample = fork::hybrid::active() && !overlayFrame.draw && !overlay::guesthud::active() &&
+      !plan.drc_window && !plan.drc_only &&
+      pendingShots.empty() && !present_capture_requested() && !presentObservation &&
+      !latency_test::on() && !firstPicture.armed && !heldPresent.pending &&
+      !evenPresentInterval && !reproj::enabled() && async_present() &&
+      R.tv.presentMode == kPresentFifo && !R.tv.resize && present_acquire_timeout(false) != 0;
+#endif
   evenPresentSwap = true;  // (repeated frames while a pipeline compiles are never held)
   bool tvShown = false;
   try { timed_call(swapPhaseTiming[1],[&] { tvShown = present(R.tv);return VK_SUCCESS; }); } catch (...) { evenPresentSwap = false; throw; }
@@ -4384,6 +4484,9 @@ void swap() {
     // async disk snapshots, non-cache/retired images and driver allocations.
   }
   latch_res_scale();
+  character_light::latch(); // FORK
+  if (fork_bloom::state.latch()) // FORK: the surface and sampling mode change together
+    LOG("[bloom] %s", fork_bloom::state.active.load() ? "3x coverage and dense blur" : "original");
   if(perf_enabled()) {
     ++swapPhaseTiming[4].count;
     swapPhaseTiming[4].ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -5216,6 +5319,23 @@ static void init_device(std::vector<const char *> extensions,
     enabled12.samplerMirrorClampToEdge = VK_TRUE;
   }
   R.samplerMirrorClampToEdge = enabled12.samplerMirrorClampToEdge;
+#ifdef _WIN32
+  // sharing with Direct3D, for glasses-free 3D monitors (leiasr_present.h)
+  if (vulkan12 && available12.timelineSemaphore && has_extension(des, "VK_KHR_external_memory_win32") &&
+      has_extension(des, "VK_KHR_external_semaphore_win32")) {
+    de.push_back("VK_KHR_external_memory_win32");
+    de.push_back("VK_KHR_external_semaphore_win32");
+    enabled12.timelineSemaphore = VK_TRUE;
+    leiasr_device_supported(true);
+  } else {
+    // (a line for each missing piece: the LeiaSR status says "the log says why")
+    if (!vulkan12) LOG("[leiasr] not available: the device has no Vulkan 1.2");
+    else if (!available12.timelineSemaphore) LOG("[leiasr] not available: the device has no timeline semaphores");
+    if (!has_extension(des, "VK_KHR_external_memory_win32")) LOG("[leiasr] not available: the device has no VK_KHR_external_memory_win32");
+    if (!has_extension(des, "VK_KHR_external_semaphore_win32")) LOG("[leiasr] not available: the device has no VK_KHR_external_semaphore_win32");
+    leiasr_device_supported(false);
+  }
+#endif
 #ifdef WWHD_NATIVE_DRAW
   // shadow-slice instancing of described J3D depth draws (native_draw/j3d_desc_depth.h; off by default): gl_Layer
   // written by the vertex stage
@@ -6407,13 +6527,15 @@ void run_main_loop() {
       if ((exitFrame && frame_count() >= exitFrame) || dsweep::exit_requested()) {
         SDL_Event quit{};quit.type=SDL_EVENT_QUIT;SDL_PushEvent(&quit);
       }
-      char title[160];
+      char title[192], limited[40] = "";
       int mode = interp::mode();
+      if (res_scale() < requested_res_scale() - 0.01f)
+        std::snprintf(limited, sizeof limited, " (limited to %.3gx)", double(res_scale()));
       std::snprintf(title, sizeof title,
-          "The Legend of Zelda: The Wind Waker HD (Vulkan) — %.0f fps%s%s · %gx%s",
+          "The Legend of Zelda: The Wind Waker HD (Vulkan) — %.0f fps%s%s · %gx%s%s",
           double(frames - titleFrames) / elapsed,
           mode ? " · " : "", mode ? interp::mode_name() : "",
-          double(requested_res_scale()), fxaa_enabled() ? " · FXAA" : "");
+          double(requested_res_scale()), limited, fxaa_enabled() ? " · FXAA" : "");
       if (gx2::uncapped()) std::strncat(title, " · UNCAPPED (debug)", sizeof title - std::strlen(title) - 1);
       SDL_SetWindowTitle(R.tv.window, title);
       titleFrames = frames;

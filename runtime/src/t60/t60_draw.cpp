@@ -21,6 +21,19 @@
 #include "t60/t60_draw_carrypic.h"
 #include "t60/t60_draw_attachpic.h"
 #include "t60/t60_world.h"
+#include "fork/cam_release.h"  // FORK: camera release tail (docs/fork/hfr-sky-sea.md F8)
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#include "fork/hybrid_camera.h"
+#endif
+#include "fork/cam_smooth.h"   // FORK: the camera on a smooth curve (docs/fork/hfr-play-issues.md)
+#include "fork/cam_floor.h"    // FORK: the turned camera on a 30 Hz floor (docs/fork/hfr-play-issues.md)
+#include "fork/link_root.h"    // FORK: Link's place on the camera's curve (docs/fork/hfr-play-issues.md)
+#include "fork/motion.h"       // FORK: consistent camera base and motion diagnostics
+#include "fork/link_hands.h"   // FORK: separately animated wrists
+#include "fork/wall_climb.h"
+extern "C" int wwhd_t60_latch_pending(uint32_t key, uint32_t stamp);
+extern "C" unsigned wwhd_fork_hybrid();
 
 // the decompiled rate gate's table (f_pc/f_pc_executor.cpp, game build only; the runtime-only decomp build has no game
 // units: nothing is converted there)
@@ -56,7 +69,26 @@ const int g_log_joint = getenv("WWHD_T60_DRAWLOG_JOINT") ? atoi(getenv("WWHD_T60
 uint64_t g_pass = 0;
 uint32_t g_drawing = 0;
 
-struct Exec { double time; uint64_t pass; uint32_t id; };
+struct Exec {
+    double time;
+    uint64_t pass;
+    uint32_t id;
+    bool tracked = false;
+    bool picture = false;
+};
+// FORK: checkedView writes only after a settled automatic engine succeeds.
+// Read the stamp here, before the game advances its step counter.
+const uint32_t kPlayInfo = GD(0x1046F0B0);  // g_dComIfG_gameInfo.play (mods/hud_gate.cpp)
+const uint32_t kPlayerPtr = GI(0x5B34);  // play + GI(0x5B34): the player actor (interp.cpp passlog)
+static bool tracked_view(uint32_t proc) {
+    if (!fork::hybrid::active() || !fork::hybrid::step() || wwhd_t60_steps != 2 ||
+        wwhd_t60_tick30 || ld16(proc + kProfName) != 0x1DC) return false;
+    // FORK: keep manual input live, but a stationary midpoint from a held
+    // follow target must not replace interpolation between its true samples.
+    const uint32_t player = ld32(kPlayInfo + kPlayerPtr);
+    return (!player || !wwhd_t60_held(ld32(player + kProcId))) &&
+           wwhd_t60_latch_pending(0xCA600000u ^ (proc + 0x248), wwhd_t60_step_counter);
+}
 std::unordered_map<uint32_t, Exec> g_exec;  // converted processes: the time of their newest step
 // Whole-form actors whose execute on this pass's step was a picture step (decomp d/t60_whole.h)
 struct Picture { uint64_t pass; uint32_t id; };
@@ -205,6 +237,8 @@ struct ModelHist {
     std::deque<std::pair<double, std::vector<float>>> bases;       // the model's base matrix per kept step
 };
 std::unordered_map<uint32_t, ModelHist> g_models;  // by joint block
+fork::link_root::State g_link_root;                // FORK: Link's place per step (fork/link_root.h)
+fork::link_hands::Wrists g_wrists{};              // FORK: final body pose in this pass only
 // (2026-11-24; decomp d/t60_npc_held.h through wwhd_t60_draw_heldrigid): a
 // whole-form NPC that Link carries (Medli, Makar) is placed by him on each step (setGrabItemPos), and its earlier step's
 // held picture drew its skeleton at that step's place; but as a step of its own its matrices entered the
@@ -231,6 +265,11 @@ struct CamHist {
     // step after it, 0 then)
     double rot_stamp = -1.0;
     float rot_w = 0.0f;
+    fork::cam_release::State rel;  // FORK: the release tail (fork/cam_release.h)
+#if WWHD_DECOMP
+    fork::hybrid_camera::State visual; // FORK: never stamped into gameplay history
+#endif
+    fork::cam_floor::State floor;  // FORK: the frame ends for a turned camera on a 30 Hz floor (fork/cam_floor.h)
     // held event-camera steps, part 2: the newest step's camera as executed (kept in `steps` or not; rot_newest reads it)
     double newest_time = -1.0;
     interp::camera::CamState newest{};
@@ -269,7 +308,6 @@ const bool g_rot_newest = [] {
     return !e || atoi(e) != 0;
 }();
 constexpr float kRotStick = 0.1f;  // right-stick magnitude that counts as manual input (the raw -1..1 value)
-const uint32_t kPlayInfo = GD(0x1046F0B0);  // g_dComIfG_gameInfo.play (mods/hud_gate.cpp)
 constexpr uint32_t kEventRun = 0x5292;  // (before +0x5AB0: the same offset in every build)
 const uint32_t kMesgStatus = GI(0x5BB2), kScopeMesgStatus = GI(0x5BB3);  // (moved in the Japanese build: guest_addr.h GI)
 bool rot_manual_now() {
@@ -326,6 +364,9 @@ void rot_from_newest(interp::camera::CamState& out, const interp::camera::CamSta
 // steps) the earlier steps are kept as before part 2 (the picture the camera draw tuning judged: its blends, rot_newest),
 // so a turned camera is drawn exactly as before part 2; part 2's frame-end form applies while nobody turns it (the talk
 // camera's swing back, the settles). Part of part 2's NC.
+// (#1038: a turned camera's pictures are even since the decomp's follow camera previews its frame end on an earlier step
+// and draws the orbit k/N of the way to it: d_camera_follow_whole_t60.h wwhd_t60_cam_follow_preview,
+// NC WWHD_T60_CAM_PREVIEW_NEGCTRL=1. Part 3 keeps them, so a turn is even with no added delay.)
 const bool g_cam_frameend_nc = [] {
     const char* e = getenv("WWHD_T60_CAM_FRAMEEND_NEGCTRL");
     return e && atoi(e) != 0;
@@ -358,7 +399,6 @@ const bool g_hat_nc = [] {
     const char* e = getenv("WWHD_T60_HAT_FRAMEEND_NEGCTRL");
     return e && atoi(e) != 0;
 }();
-const uint32_t kPlayerPtr = GI(0x5B34);  // play + GI(0x5B34): the player actor (interp.cpp passlog)
 constexpr uint32_t kCLModel = 0x448;     // daPy_lk_c::mpCLModel
 constexpr uint32_t kHead = 15, kHatA = 26, kHatB = 27, kHatC = 28;  // CL_JNT_HEAD_JNT_e, CL_JNT_HATA..C_JNT_e
 constexpr uint32_t kHatJ[3] = {kHatA, kHatB, kHatC}, kHatP[3] = {kHead, kHatA, kHatB};  // (HATA under the head's frame)
@@ -495,6 +535,7 @@ bool converted(uint32_t proc) { return proc && wwhd_t60_proc_converted((int16_t)
 
 void pass_start(uint64_t pass) {
     g_pass = pass;
+    g_wrists.owner = 0; // FORK
     sweep();
     if (g_log && pass % 600 == 0) fflush(g_log);
 }
@@ -514,7 +555,32 @@ void note_execute(uint32_t proc) {
         for (int i = 0; test[i]; i++)
             if (test[i] == prof) note_picture(proc);
     }
-    g_exec[proc] = {step_time(), g_pass, ld32(proc + kProcId)};
+    // FORK: only the execute guard speaks for the entire actor. A later draw
+    // marker (Dr2's body after its moving tail) belongs to that pass alone.
+    const bool picture = fork::hybrid::active() && wwhd_t60_steps == 2 && sub_step() && picture_step(proc);
+    g_exec[proc] = {step_time(), g_pass, ld32(proc + kProcId), tracked_view(proc), picture};
+    // FORK: request only at the frame boundary. The normal hold path draws
+    // intermediate poses and releases automatically after the last climb tick.
+    if (wwhd_t60_tick30 && proc == ld32(kPlayInfo + kPlayerPtr) && fork::wall_climb::on()) {
+        static fork::wall_climb::State climb;
+        const uint32_t id = ld32(proc + kProcId);
+        const uint32_t action = ld32(proc + 0x65F0);
+        const bool checked = fork::hybrid::active() && fork::hybrid::step() && wwhd_t60_steps == 2 &&
+                             fork::wall_climb::supported(action) &&
+                             wwhd_t60_latch_pending(fork::wall_climb::key(id), wwhd_t60_step_counter);
+        if (climb.request(id, wwhd_t60_frame, action, checked))
+            wwhd_t60_hold30_request(id);
+    }
+    if (FILE* log = fork::motion::log(); log && proc == ld32(kPlayInfo + kPlayerPtr)) {  // FORK
+        constexpr uint32_t acch = 0x80C;
+        fprintf(log, "%llu L %.5f %u %u %.4f %.4f %d %d %d %.4f %.4f %.4f %u %.4f\n",
+                (unsigned long long)g_pass, step_time(), wwhd_t60_steps, ld32(proc + 0x65F0),
+                wwhd_t60_pad.stick[0], wwhd_t60_pad.stick[1], (int16_t)ld16(proc + 0x6924),
+                (int16_t)ld16(proc + 0x6930), (int16_t)ld16(proc + 0x322), ldf32(proc + 0x318),
+                ldf32(proc + 0x340), ldf32(proc + acch + 0x94), (ld32(proc + acch + 0x28) >> 5) & 1,
+                ldf32(proc + 0x589C));
+        if (g_pass % 120 == 0) fflush(log);
+    }
 }
 void note_picture(uint32_t proc) {
     if (!proc || selected_n() <= 1) return;
@@ -532,6 +598,12 @@ void note_carry(uint32_t proc, float dx, float dy, float dz, int dangle) {
 bool picture_step(uint32_t proc) {
     auto it = g_picture.find(proc);
     return it != g_picture.end() && it->second.pass == g_pass && it->second.id == ld32(proc + kProcId);
+}
+// FORK: display-only draws reuse the latest execute stamp. Keep the guard's
+// picture out of both histories while that same Hybrid midpoint is current.
+static bool repeat_picture(const Exec& exec) {
+    return exec.picture && fork::hybrid::active() && wwhd_t60_steps == 2 &&
+           !fork::hybrid::step() && exec.time == step_time();
 }
 bool stepped_this_pass(uint32_t proc) {
     if (!sub_step()) return false;
@@ -807,13 +879,16 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
     const uint32_t words = 12 * n;
     const uint32_t* cur = (const uint32_t*)ppc_ptr(mtx);
     ModelHist& h = g_models[jnt];
-    if (h.owner != proc || h.owner_id != id || h.mtx != mtx || h.n != n) {
+    // FORK: wind, dismounts and events can hide the arrow without deleting
+    // its process. Start at the current anchor when it becomes visible again.
+    const bool arrow_return = h.pass + 1 < g_pass && ld16(proc + kProfName) == 0x16 && fork::hybrid::active();
+    if (h.owner != proc || h.owner_id != id || h.mtx != mtx || h.n != n || arrow_return) {
         h = ModelHist{};
         h.owner = proc, h.owner_id = id, h.mtx = mtx, h.n = n;
     }
     h.pass = g_pass;
     // (a whole-form actor's picture step is no step of its own: not kept; drawn between its frame ends)
-    const bool picture = g_whole_blend && picture_step(proc);
+    const bool picture = g_whole_blend && (repeat_picture(e->second) || picture_step(proc));
     const bool link_gl = !glide::g_nc && proc == ld32(kPlayInfo + GI(0x5B34));  // (the glide: Link's models)
     if (link_gl && !picture) glide::record(proc, id, e->second.time);
     const bool link_rp = !ratiopic::g_nc && proc == ld32(kPlayInfo + GI(0x5B34));  // (Link's models)
@@ -866,8 +941,16 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             f = 1.0f;
         }
     }
-    if (picture && g_heldrigid_on && heldrigid_now(proc, id)) heldrigid_move(h, sa.first, sb.first, f, w, out, n);
+    // FORK: only a rigid picture can have a midpoint base between consecutive
+    // skeleton endpoints. Follow that placement through both halves, even if
+    // the next execute has released the actor. Never move a teleport cut.
+    const bool paired = g_whole_blend && fork::hybrid::active() && wwhd_t60_steps == 2;
+    const bool rigid = g_heldrigid_on && (paired
+        ? sb.first == sa.first + 1 && heldrigid_base(h, sa.first + .5)
+        : picture && heldrigid_now(proc, id));
+    if (rigid && (!paired || f < 1)) heldrigid_move(h, sa.first, sb.first, f, w, out, n);
     // (his attached models at their rigid CL joint as his CL is drawn; RATIOPIC's attached then not)
+    bool frameBlend = false;  // FORK: true only after a successful frame-end placement
     bool ap_done = false;
     if (link_ap && model != ld32(proc + ratiopic::kCLModel) && model != ld32(proc + glide::kShadow) &&
         model != ld32(proc + glide::kGust) && model != ld32(proc + glide::kBafo) && model != ld32(proc + kHboots) &&
@@ -878,6 +961,7 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             double r1, r2, rf;
             const bool rp = ratiopic::active(proc, td, r1, r2, rf);
             ap_done = attachpic::apply(h.steps, c->second.steps, c->second.n, td, rp, out, n);
+            frameBlend = ap_done && rp;  // FORK: rigid attachments may already follow a blended joint
         }
     }
     if (link_rp) {  // (a frame whose blend changed on its earlier steps, drawn between its frame ends)
@@ -885,17 +969,18 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
         const double td = sa.first + f * (sb.first - sa.first);
         if (ratiopic::active(proc, td, F1, F2, fr)) {
             if (model == ld32(proc + ratiopic::kCLModel)) {
-                ratiopic::body(h.steps, F1, F2, fr, out, n);
+                frameBlend = ratiopic::body(h.steps, F1, F2, fr, out, n);  // FORK
             } else if (!ap_done && model != ld32(proc + glide::kShadow) && model != ld32(proc + glide::kGust) &&
                        model != ld32(proc + glide::kBafo)) {
                 auto c = g_models.find(ratiopic::g_cl_jnt);
                 if (c != g_models.end() && c->second.owner == proc && c->second.owner_id == id)
-                    ratiopic::attached(c->second.steps, c->second.n, td, F1, F2, fr, out, n);
+                    frameBlend = ratiopic::attached(c->second.steps, c->second.n, td, F1, F2, fr, out, n);  // FORK
             }
         }
     }
     // (at his drawn hand; a held NPC that moves to its held base is left to it)
-    if (cy_link && proc != cy_link && proc == ld32(cy_link + carrypic::kGrabActor) && !(g_heldrigid_on && heldrigid_now(proc, id))) {
+    if (cy_link && proc != cy_link && proc == ld32(cy_link + carrypic::kGrabActor) &&
+        !rigid && !(g_heldrigid_on && heldrigid_now(proc, id))) {
         double F1, F2, fr;
         const double td = sa.first + f * (sb.first - sa.first);
         if (carrypic::held(proc, td, F1, F2, fr)) {
@@ -909,8 +994,17 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
     }
     if (link_cl)  // (Link's cap and hair)
         hat_frameend(h.steps, sa.first + f * (sb.first - sa.first), out, n);
-    if (link_legs)  // (Link's leg IK between the frame ends)
-        leg_frameend(sa.first + f * (sb.first - sa.first), sa.first, sb.first, f, out, n);
+    if (link_legs) {
+        const double td = sa.first + f * (sb.first - sa.first);
+        const double start = std::floor(td + hist::kEps);
+        // FORK: a stride blended from both complete skeletons already
+        // includes the foot placement. Never add a substep IK delta to it.
+        if (frameBlend && fork::motion::smoothStride.load() &&
+            fork::motion::stride_pose(ratiopic::g_hist.poses, start, start + 1.0, true))
+            leg_cache_note(td, out, out, false);
+        else
+            leg_frameend(td, sa.first, sb.first, f, out, n);
+    }
     else if (!g_legpic_nc && proc == ld32(kPlayInfo + kLegPlayer) &&
              (model == ld32(proc + kHboots) || model == ld32(proc + kHboots + 4)))  // (the Iron Boots on the blended feet)
         leg_boots(model == ld32(proc + kHboots) ? 0 : 1, sa.first + f * (sb.first - sa.first), out, n);
@@ -932,6 +1026,40 @@ bool model(uint32_t model, uint32_t jnt, uint32_t mtx, uint32_t n, double w, uin
             if (k.any) apply_carry(k, out, n);
         }
     }
+    // FORK: Link's place on the camera's curve between his frame ends (fork/link_root.h); not while a whole-form carrier
+    // carries him (the carry correction above spreads that motion)
+    if (fork::link_root::on() && proc == ld32(kPlayInfo + kLegPlayer)) {
+        if (!picture) {
+            const uint32_t at = proc + fork::link_root::kActorPos;
+            const float pos[3] = {(float)ldf32(at), (float)ldf32(at + 4), (float)ldf32(at + 8)};
+            fork::link_root::record(g_link_root, proc, id, e->second.time, pos);
+        }
+        bool carried = false, physical = false;
+        if (g_carry_on) {
+            auto c = g_carry.find(proc);
+            if (c != g_carry.end() && c->second.id == id)
+                for (const CarryEv& ev : c->second.ev) {
+                    // FORK: a zero event marks an already-applied physical carry.
+                    if (fork::hybrid::active() && !ev.da && !ev.d[0] && !ev.d[1] && !ev.d[2]) {
+                        const double start = std::floor(w + hist::kEps);
+                        physical |= ev.time > start && ev.time <= start + 1;
+                    } else carried |= ev.time > w - 2.0;
+                }
+        }
+        float d[3];
+        if (!carried && !picture && model != ld32(proc + glide::kShadow) && model != ld32(proc + glide::kGust) &&
+            model != ld32(proc + glide::kBafo) && fork::link_root::offset(g_link_root, w, frameBlend, d, physical))
+            fork::link_root::apply(d, out, n);
+    }
+    // FORK: override matched hand slots after ALL placement, including the root correction.
+    if (proc == ld32(kPlayInfo + kPlayerPtr)) {
+        const uint32_t body = ld32(proc + kCLModel);
+        if (model == body) g_wrists.record(proc, id, body, w, cur, out, n);
+        else if (model == ld32(proc + fork::link_hands::kModel)) g_wrists.apply(proc, id, body, w, cur, out, n);
+    }
+    if (FILE* log = fork::motion::log(); log && n && proc == ld32(kPlayInfo + kPlayerPtr) && model == ld32(proc + kCLModel))
+        fprintf(log, "%llu M %.5f %d %.4f %.4f %.4f\n", (unsigned long long)g_pass, w, (int)frameBlend,
+                interp::joints::word_f(out[3]), interp::joints::word_f(out[7]), interp::joints::word_f(out[11]));
     log_draw(picture ? 'w' : 'm', proc, w, sa.first, sb.first, h.steps.back().first, f, interp::joints::word_f(out[3]),
              interp::joints::word_f(out[7]), interp::joints::word_f(out[11]), out, n);
     return true;
@@ -947,18 +1075,36 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
     if (h.id != id) h = CamHist{}, h.id = id;
     h.pass = g_pass;
     const double time = e->second.time;
+    // FORK: telescope and Picto aiming use their own HUD status. Capture,
+    // dialogue, shake and collision-corrected views stay on the ordinary path.
+    const auto& obs = fork::hybrid_camera::forCamera(fork::hybrid::epoch(), t60::steps_run(), cam + 0x248);
+    const bool scopeView = fork::hybrid::active() && obs.precision &&
+        obs.matches(fork::hybrid::epoch(), t60::steps_run(), cam + 0x248) &&
+        !ld8(kPlayInfo + kEventRun) && !shake.on &&
+        obs.scopeView(cur.eye, cur.center, ld8(kPlayInfo + kMesgStatus), ld8(kPlayInfo + kScopeMesgStatus));
     // (held event-camera steps: a held step before the tick30 step is not kept; part 2: no step before the tick30 step is)
     const bool earlier = !g_cam_held_nc && std::fabs(time - std::round(time)) > hist::kEps && !h.steps.empty() &&
                          h.steps.back().first < time - hist::kEps;
-    const bool turning = earlier && !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player());
-    const bool held = earlier && ((!g_cam_frameend_nc && !turning) || (!shake.on && !h.steps.back().second.k.on &&
+    const bool turning = earlier && !g_cam_frameend_nc && (scopeView || rot_manual_now() || mods::camera_turned_by_player() ||
+                                                           (fork::cam_release::on() && h.rel.tail));  // FORK: the tail keeps the turned form
+    // FORK: newest still supplies responsive stick rotation. Centre and distance
+    // stay on the same frame-end curve through a turn, landing and release.
+    // FORK: manualCamera can still be running long after the stick has
+    // centred. Its extrapolated centre disagrees with Link on a curved path.
+    const bool stable = fork::motion::stable_camera() && g_rot_newest && !g_cam_frameend_nc && !g_cam_held_nc &&
+                        fork::motion::stable_base(rot_manual_now(), h.rot_w > 0.0f || (fork::cam_release::on() && h.rel.tail),
+                                                  mods::manual_camera_without_gesture());
+    const bool held = earlier && !scopeView && (stable || (!g_cam_frameend_nc && !turning && !e->second.tracked) ||
+                                 (!e->second.tracked && !shake.on && !h.steps.back().second.k.on &&
                                                                        same_cam(h.steps.back().second.s, cur)));
     if (!held) hist::stamp(h.steps, time, CamStep{cur, shake});
+    if (std::fabs(time - std::round(time)) <= hist::kEps) fork::cam_floor::frame_end(h.floor, time, cur);  // FORK
     if (time >= h.newest_time - hist::kEps) h.newest_time = time, h.newest = cur;
     const hist::Pick p = hist::pick(h.steps, w);
     const CamStep& sa = h.steps[p.a].second;
     const CamStep& sb = h.steps[p.b].second;
     float f = p.f;
+    bool blendedView = false;  // FORK: leave exact views and cuts alone
     if (f == 0.0f) {
         out = sa.s;
     } else {
@@ -973,21 +1119,125 @@ bool camera(uint32_t cam, const interp::camera::CamState& cur, const interp::cam
         }
         if (interp::camera::cam_snap(sa.s, sb.s, last)) out = sb.s, f = 1.0f;  // (a cut: the later step)
         else out = interp::camera::blend_shaken(sa.s, sa.k, sb.s, sb.k, f, false);
+        // FORK: the eye and centre on a smooth curve through the kept steps (fork/cam_smooth.h); not across a cut of
+        // this segment (the blend's own cuts drew sb whole) or of the segment before
+        blendedView = f != 1.0f && !same_cam(out, sb.s);  // FORK
+        if (fork::cam_smooth::on() && blendedView && p.a > 0) {
+            const auto& s0 = h.steps[p.a - 1];
+            float none = 1e30f;
+            const auto base0 = interp::camera::unshake(s0.second.s, s0.second.k);
+            const auto baseA = interp::camera::unshake(sa.s, sa.k);
+            const auto baseB = interp::camera::unshake(sb.s, sb.k);
+            if (!interp::camera::cam_snap(base0, baseA, none)) {
+                auto base = interp::camera::unshake(out, sb.k);
+                fork::cam_smooth::apply(base0.eye, baseA.eye, baseB.eye, base0.center, baseA.center, baseB.center,
+                                        s0.first, h.steps[p.a].first, h.steps[p.b].first, f, base.eye, base.center);
+                out = interp::camera::add_shake(base, sb.k);
+            }
+        }
     }
     if (g_rot_newest) {  // camera draw alignment: the newest step's orbit direction in a manual-yaw episode (above)
         const bool own = !g_cam_held_nc && !g_cam_frameend_nc;  // (part 2: the newest step as executed)
-        const double tn = own ? h.newest_time : h.steps.back().first;
+        double tn = own ? h.newest_time : h.steps.back().first;
+        bool manual = rot_manual_now();
+#if WWHD_DECOMP
+        // FORK: a display pass has the same execute stamp as the real step.
+        namespace hc = fork::hybrid_camera;
+        const bool hybrid = fork::hybrid::active();
+        const bool safe = hybrid && own && f != 1.f && (scopeView ||
+            (!ld8(kPlayInfo + kEventRun) && !ld8(kPlayInfo + kMesgStatus) &&
+            !ld8(kPlayInfo + kScopeMesgStatus)));
+        const bool preview = safe && obs.matches(fork::hybrid::epoch(), t60::steps_run(), cam + 0x248) &&
+                             obs.sample.view != hc::View::none;
+        // A camera held at the midpoint has no new engine observation.
+        // Keep the preceding endpoint for the next whole-frame interval,
+        // without sampling input or starting a release on the held picture.
+        const bool heldView = safe && !preview && h.visual.epoch == fork::hybrid::epoch() &&
+            h.visual.view != hc::View::none && t60::step_time() == h.visual.time + .5 &&
+            h.steps.back().first == h.visual.time && same_cam(h.steps.back().second.s, cur);
+        const bool missed = safe && !preview && !heldView && obs.epoch == fork::hybrid::epoch() &&
+            obs.body == cam + 0x248 && obs.tick < t60::steps_run() && obs.sample.view == hc::View::orbit;
+        const bool bridge = missed && fork::hybrid::step() && tn == t60::step_time() &&
+            h.visual.bridge(fork::hybrid::epoch(), tn, manual, mods::manual_camera_without_gesture());
+        const bool recorded = missed && !fork::hybrid::step() &&
+            h.visual.epoch == fork::hybrid::epoch() && h.visual.time == tn && h.visual.view == hc::View::orbit;
+        if ((preview || bridge) && fork::hybrid::step()) {
+            const auto pose = interp::camera::unshake(cur, shake);
+            h.visual.record(fork::hybrid::epoch(), preview ? obs.sample.view : hc::View::orbit,
+                            tn, scopeView ? obs.scopeAngle : hc::direction(pose.eye, pose.center), w);
+            if (!h.visual.ready)
+                h.visual.recoverFrom = h.rot_w > 0.f && h.visual.view == hc::View::orbit ? tn - .5 : -1.;
+        } else if (hybrid && !preview && !heldView && !recorded) h.visual = {};
+        if (preview) manual = scopeView || obs.sample.driven();
+        if (heldView) tn = h.visual.time;
+        float appliedWeight = 0;
+        if (hybrid && fork::cam_release::on()) {
+            if (!heldView) {
+                h.rot_stamp = tn;
+                h.rot_w = fork::cam_release::display(h.rel, manual, tn, w);
+            }
+        } else
+#endif
         if (tn != h.rot_stamp) {  // once per new step: the episode weight of this newest step
             h.rot_stamp = tn;
-            h.rot_w = rot_manual_now() ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
+            if (fork::cam_release::on())  // FORK: the release tail (fork/cam_release.h)
+                h.rot_w = fork::cam_release::step(h.rel, manual, tn, w, t60::selected_n());
+            else
+                h.rot_w = manual ? 1.0f : (h.rot_w >= 1.0f ? 0.5f : 0.0f);
         }
         const interp::camera::CamState& sn = own ? h.newest : h.steps.back().second.s;
-        if (h.rot_w > 0.0f && (own ? tn > h.steps[p.a].first + hist::kEps || f != 0.0f : &sn != &sa.s)) {
+        if (h.rot_w > 0.0f && (own ? scopeView || tn > h.steps[p.a].first + hist::kEps || f != 0.0f : &sn != &sa.s)) {
             float last = 1e30f;
-            if (interp::camera::cam_snap(out, sn, last)) out = sn;  // (a cut between W and the newest step: newest whole)
-            else rot_from_newest(out, sn, h.rot_w);
+            if (interp::camera::cam_snap(out, sn, last)) {
+                out = sn;
+                blendedView = false;  // FORK: preserve the cut's own up vector
+            }
+            else {
+#if WWHD_DECOMP
+                if (hybrid) {
+                    // The newest direction repeats on display-only passes. Keep
+                    // the aligned view when we lack a safe pair of samples.
+                    if ((preview || bridge || recorded || (heldView && h.visual.span == 1)) &&
+                        h.visual.ready && h.visual.time == tn) {
+                        const bool poll = preview && t60::active() && !fork::hybrid::step();
+                        const auto now = poll ? hc::live(obs) : std::nullopt;
+                        const auto& drawnShake = f == 0.f ? sa.k : sb.k;
+                        auto base = interp::camera::unshake(out, drawnShake);
+                        const float weight = h.rot_w * h.visual.leadWeight(w);
+                        if (h.visual.apply(base.eye, base.center, preview ? obs.sample : hc::Sample{}, now,
+                                           w, 30. / fork::hybrid::window.rate, weight,
+                                           scopeView && !sa.k.on && !sb.k.on)) {
+                            appliedWeight = weight;
+                            out = interp::camera::add_shake(base, drawnShake);
+                            blendedView = true;
+                        }
+                    }
+                } else
+#endif
+                rot_from_newest(out, sn, h.rot_w);
+            }
         }
+#if WWHD_DECOMP
+        if (FILE* log = fork::motion::log(); log && hybrid)
+            fprintf(log, "%llu R %.5f %.5f %d %d %d %d %d %.5f\n", (unsigned long long)g_pass, w, tn,
+                    (int)fork::hybrid::step(), preview ? (int)obs.sample.view : 0, (int)(bridge || recorded),
+                    (int)heldView, (int)(shake.on || sa.k.on || sb.k.on), appliedWeight);
+#endif
     }
+    if (fork::cam_floor::on()) {  // FORK: Link held at 30 Hz on his floor while the camera is turned (fork/cam_floor.h)
+        const uint32_t pl = ld32(kPlayInfo + kLegPlayer);
+        const bool held30 = pl && wwhd_t60_held(ld32(pl + kProcId)) != 0;
+        // (the turn as `turning` counts it, also on the tick30 step's pass: the kept pictures are drawn there too)
+        const bool turned = !g_cam_frameend_nc && (rot_manual_now() || mods::camera_turned_by_player() ||
+                                                   (fork::cam_release::on() && h.rel.tail));
+        fork::cam_floor::apply(h.floor, !stable && held30 && turned, w, g_pass, out);
+    }
+    // FORK: resolve up against the final orbit, after smoothing and manual rotation.
+    if (blendedView) fork::cam_smooth::finish_up(sa.s.up, sb.s.up, f, out.eye, out.center, out.up);
+    if (FILE* log = fork::motion::log())  // FORK
+        fprintf(log, "%llu C %.5f %.5f %d %.4f %.4f %.4f %.4f %.4f %.4f %.4f\n", (unsigned long long)g_pass,
+                w, time, (int)rot_manual_now(), h.rot_w, out.eye[0], out.eye[1], out.eye[2],
+                out.center[0], out.center[1], out.center[2]);
     log_draw('c', cam, w, h.steps[p.a].first, h.steps[p.b].first, h.steps.back().first, f, out.eye[0], out.eye[1], out.eye[2]);
     return true;
 }
@@ -1013,6 +1263,7 @@ const bool g_words_frameend = [] {  // (kind 3: the frame-end blend below; 0: as
 struct WordsHist {
     uint32_t owner = 0, owner_id = 0, n = 0;
     int kind = 0;
+    bool paired_sail_matrix = false;
     uint64_t pass = 0;
     std::deque<std::pair<double, std::vector<uint32_t>>> steps;
 };
@@ -1022,6 +1273,33 @@ std::vector<std::pair<uint32_t, std::vector<uint32_t>>> g_words_live;  // blocks
 // boomerang trail, the sword blur) is drawn at the time its owner's models were (the painter's pass fraction can differ)
 struct OwnerW { uint64_t pass; double w; };
 std::unordered_map<uint32_t, OwnerW> g_owner_w;
+
+// FORK: use the same position cut for adjacent sail steps and legacy frame
+// ends. A single jumping vertex moves the entire packet to the later pose.
+void blend_checked_words(const std::vector<uint32_t>& a, const std::vector<uint32_t>& b,
+                         std::vector<uint32_t>& out, float f, size_t position_words, bool per_step) {
+    using interp::joints::f_word;
+    using interp::joints::word_f;
+    for (size_t k = 0; k < position_words; ++k) {
+        if (!(std::fabs(word_f(b[k]) - word_f(a[k])) <= kCut)) {
+            out = b;
+            return;
+        }
+    }
+    for (size_t k = 0; k < out.size(); ++k)
+        out[k] = f_word(word_f(a[k]) + f * (word_f(b[k]) - word_f(a[k])));
+    for (size_t k = position_words; k + 3 <= out.size(); k += 3) {
+        const float x = word_f(out[k]), y = word_f(out[k + 1]), z = word_f(out[k + 2]);
+        const float l = std::sqrt(x * x + y * y + z * z);
+        if (l > 1e-6f) {
+            out[k] = f_word(x / l), out[k + 1] = f_word(y / l), out[k + 2] = f_word(z / l);
+        } else if (per_step) {
+            // Opposing unit normals can cancel. Keep the nearer direction.
+            const auto& nearest = f < .5f ? a : b;
+            memcpy(&out[k], &nearest[k], 3 * sizeof(uint32_t));
+        }
+    }
+}
 }  // namespace
 void words_owner_draw(uint32_t proc) {
     if (!g_words_on || !proc || !align_on() || !converted(proc)) return;
@@ -1034,7 +1312,7 @@ void words_owner_draw(uint32_t proc) {
 // the word the DRAWLOG point starts at (a matrix: its translation)
 bool words_begin(uint32_t owner, uint32_t ea, uint32_t n, int kind_log) {
     const int kind = kind_log & 0x7F;
-    const bool unit_vecs = (kind_log & 0x80) != 0;  // (kind 3: the block's last two thirds are unit vectors)
+    const bool vecs = (kind_log & 0x80) && n % 9 == 0;  // mPos, mNrm, mBackNrm
     const uint32_t lw = (uint32_t)kind_log >> 8;
     if (!owner) owner = g_drawing;  // (3D lines: the process whose draw runs)
     if (!g_words_on || !ea || !n || !align_on() || !converted(owner)) return false;
@@ -1044,16 +1322,23 @@ bool words_begin(uint32_t owner, uint32_t ea, uint32_t n, int kind_log) {
     if (g_pass % 256 == 0)
         for (auto it = g_words.begin(); it != g_words.end();) it = it->second.pass + 64 < g_pass ? g_words.erase(it) : std::next(it);
     WordsHist& h = g_words[ea];
+    // The grid's matrix keeps kind 2 across mode changes. Restart it with
+    // the cloth when switching between legacy pictures and genuine poses.
+    const bool paired_sail_matrix = kind == 2 && ld16(owner + kProfName) == 0xAB &&
+                                    wwhd_t60_steps == 2 && wwhd_fork_hybrid();
+    const int layout = kind_log & 0xFF;  // include unit vectors, exclude log offset
     // (another owner or block, or not drawn on the pass before: a new run of the draw, its old steps are no history)
-    if (h.owner != owner || h.owner_id != id || h.n != n || h.kind != kind || h.pass + 1 < g_pass) {
+    if (h.owner != owner || h.owner_id != id || h.n != n || h.kind != layout ||
+        h.paired_sail_matrix != paired_sail_matrix || h.pass + 1 < g_pass) {
         h = WordsHist{};
-        h.owner = owner, h.owner_id = id, h.n = n, h.kind = kind;
+        h.owner = owner, h.owner_id = id, h.n = n, h.kind = layout;
+        h.paired_sail_matrix = paired_sail_matrix;
     }
     h.pass = g_pass;
     uint32_t* cur = (uint32_t*)ppc_ptr(ea);
     // (a whole-form owner's picture step is no step of its own: not kept; drawn between its frame ends, as
     // its models)
-    const bool picture = g_whole_blend && picture_step(owner);
+    const bool picture = g_whole_blend && (repeat_picture(e->second) || picture_step(owner));
     if (!hist::record(h.steps, e->second.time, picture, [&] { return std::vector<uint32_t>(cur, cur + n); })) return false;
     double w = w_now();
     if (owner != g_drawing) {  // (a packet drawn after its owner's draw: its owner's time)
@@ -1074,15 +1359,26 @@ bool words_begin(uint32_t owner, uint32_t ea, uint32_t n, int kind_log) {
             for (uint32_t m = 0; m + 12 <= n; m += 12) {
                 float fa[12], fb[12], fo[12];
                 for (int k = 0; k < 12; k++) fa[k] = word_f(a[m + k]), fb[k] = word_f(b[m + k]);
+                // The paired sail bypasses the packet hook's placement cut.
+                if (paired_sail_matrix) {
+                    const float dx = fb[3] - fa[3], dy = fb[7] - fa[7], dz = fb[11] - fa[11];
+                    if (!(dx * dx + dy * dy + dz * dz <= kCut * kCut)) {
+                        out = b;
+                        break;
+                    }
+                }
                 interp::blend_world_matrix(fa, fb, fo, f);
                 for (int k = 0; k < 12; k++) out[m + k] = f_word(fo[k]);
             }
+        } else if (kind == 1 && vecs) {
+            // Hybrid sail: the actual midpoint is an endpoint of each half.
+            blend_checked_words(a, b, out, f, n / 3, true);
         } else {  // (kinds 1 and 3; kind 3's frame-end blend below)
             for (uint32_t k = 0; k < n; k++) out[k] = f_word(word_f(a[k]) + f * (word_f(b[k]) - word_f(a[k])));
         }
     }
     // kind 3: floats drawn between their frame ends (a 30 Hz value set once a frame, e.g. a converted actor's attention
-    // position the Z-target arrow follows; the sail cloth, whose earlier steps show an extrapolated picture). When W lies
+    // position the Z-target arrow follows; legacy sail cloth, whose earlier steps show an extrapolated picture). When W lies
     // between two frame ends that are both kept (W one step back at N 2: the next end is kept on an earlier step's pass),
     // the block is drawn as the frame start + frac x (the frame end - the frame start); with kind bit 0x80 the first third
     // are positions and the last two thirds unit vectors (the sail: mPos, mNrm, mBackNrm), renormalized. A position jump
@@ -1091,31 +1387,13 @@ bool words_begin(uint32_t owner, uint32_t ea, uint32_t n, int kind_log) {
     if (kind == 3 && g_words_frameend) {
         const double td = h.steps[p.a].first + f * (h.steps[p.b].first - h.steps[p.a].first);
         const double F1 = std::floor(td + hist::kEps), frac = td - F1;
-        const bool vecs = unit_vecs && n % 9 == 0;
         if (frac > hist::kEps && frac < 1.0 - hist::kEps) {
             const std::vector<uint32_t>*e1 = nullptr, *e2 = nullptr;
             for (const auto& st : h.steps) {
                 if (std::fabs(st.first - F1) < hist::kEps) e1 = &st.second;
                 if (std::fabs(st.first - (F1 + 1.0)) < hist::kEps) e2 = &st.second;
             }
-            if (e1 && e2) {
-                using interp::joints::f_word;
-                using interp::joints::word_f;
-                const uint32_t np = vecs ? n / 3 : n;
-                bool cut = false;
-                for (uint32_t k = 0; k < np && !cut; k++) cut = !(std::fabs(word_f((*e2)[k]) - word_f((*e1)[k])) <= kCut);
-                if (cut) {
-                    out = *e2;
-                } else {
-                    const float fr = (float)frac;
-                    for (uint32_t k = 0; k < n; k++) out[k] = f_word(word_f((*e1)[k]) + fr * (word_f((*e2)[k]) - word_f((*e1)[k])));
-                    for (uint32_t k = np; vecs && k + 3 <= n; k += 3) {
-                        const float x = word_f(out[k]), y = word_f(out[k + 1]), z = word_f(out[k + 2]);
-                        const float l = std::sqrt(x * x + y * y + z * z);
-                        if (l > 1e-6f) out[k] = f_word(x / l), out[k + 1] = f_word(y / l), out[k + 2] = f_word(z / l);
-                    }
-                }
-            }
+            if (e1 && e2) blend_checked_words(*e1, *e2, out, (float)frac, vecs ? n / 3 : n, false);
         }
     }
     // (log: kind 'p', the block's first point as drawn (a matrix: its translation) and as the newest step has it)

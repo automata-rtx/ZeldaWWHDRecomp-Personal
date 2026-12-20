@@ -9,7 +9,7 @@ What the release brings (tools/release/package.py --decomp-build), described in 
 "decomp":
   "revision", "tree_sha256"  the decompilation's commit CI built against and the SHA-256 of its source
                           (SOURCE_PATHS, tree_digest). The source itself is not in the release: setup
-                          downloads that commit from github.com/ZeldaWWHDDecomp/wwhd when the option is on
+                          downloads that commit from github.com/automata-rtx/wwhd when the option is on
                           ("url", about "download_bytes"), unpacks SOURCE_PATHS into DATA/decomp-src/<12 hex>
                           and checks the unpacked tree against tree_sha256 (independent of how GitHub packs
                           the archive). Kept there: an update with the same pin downloads nothing.
@@ -60,7 +60,8 @@ DECOMP_TEXT = (
     "about 800 MB afterwards, uses up to about 4.5 GB of memory, and downloads the decompilation's source (about "
     "17 MB) from GitHub. Randomized games play in the recompiled version only.")
 DOCS_URL = "https://github.com/ZeldaWWHDRecomp/ZeldaWWHDRecomp/blob/devel/docs/decomp-build.md"
-ARCHIVE_URL = "https://github.com/ZeldaWWHDDecomp/wwhd/archive/%s.tar.gz"  # % the full commit
+# FORK: from the fork's decompilation (it holds the pinned fork commits; upstream: ZeldaWWHDDecomp/wwhd)
+ARCHIVE_URL = "https://github.com/automata-rtx/wwhd/archive/%s.tar.gz"  # % the full commit
 # the parts of the decompilation the decomp version is built from (tools/release/package.py hashes the same)
 # (all of tools/verify: fast mode's declaration table runs its decl_lint.py with the modules it uses)
 SOURCE_PATHS = ["wwhd_src", "tools/verify", "LICENSE", "README.md"]
@@ -143,6 +144,17 @@ def unpack_source(archive, dest):
 def cache_dir(data_dir, rev):
     """DATA/decomp-src/<first 12 hex digits of the commit> (short names, as setup's other caches: issue #144)"""
     return os.path.join(data_dir, "decomp-src", rev[:12])
+
+
+# FORK (docs/fork/build.md): a dev install's setup keeps decl_table.py's per-unit cache (decl_cache.py) in
+# DATA/decomp-cache/decl-db, so a rebuild after a change to the decompilation recomputes only what the change touches
+# (upstream: --no-cache, one full run per pin). On only when WWHD_FORK_DECL_CACHE=1 (tools/fork/setup-dev.sh sets it);
+# cap WWHD_DECOMP_BUILD_CACHE_MB (default here 1024). Releases' setup runs as upstream's.
+def fork_decl_cache(data_dir):
+    if os.environ.get("WWHD_FORK_DECL_CACHE") != "1":
+        return ["--no-cache"]
+    os.environ.setdefault("WWHD_DECOMP_BUILD_CACHE_MB", "1024")
+    return ["--cache", os.path.join(data_dir, "decomp-cache", "decl-db")]
 
 
 def fetch_source(s, data_dir, d):
@@ -515,7 +527,7 @@ def build_once(s, ctx, tc, jobs, mode="fast", code_mods=False, keep_work=False, 
             [capstone] + ([os.environ["PYTHONPATH"]] if os.environ.get("PYTHONPATH") else [])),
             PATH=os.pathsep.join([cxx_dir, os.environ.get("PATH", "")]))
         s.run_logged([*PY, os.path.join(s.PKG, "tools", "decomp_build", "decl_table.py"), src, gen_dir,
-                      os.path.join(out, "verify", "image.bin"), rpx, decl, "--jobs", str(jobs), "--no-cache"],
+                      os.path.join(out, "verify", "image.bin"), rpx, decl, "--jobs", str(jobs)] + fork_decl_cache(data_dir),
                      env=denv, what="making the declaration table (decl_table.py)")
         shutil.rmtree(lp(os.path.join(decl, "work")), ignore_errors=True)  # (its working files: the table is kept)
         times["decl"] = time.time() - t0

@@ -1364,6 +1364,8 @@ static void test_shortcuts() {
     CHECK(shortcut_for_key(m, kVK_Escape, 0) == kSettings);
     CHECK(shortcut_for_key(m, kVK_F1, kModShift) == kSave1);
     CHECK(shortcut_for_key(m, kVK_F10, 0) == kPhoto);
+    CHECK(shortcut_for_key(m, kVK_F8, 0) == kCharacterLight);
+    CHECK(shortcut_for_key(m, kVK_F8, kModAlt) == -1);
     for (int a = 0; a < kShortcutCount; ++a) {
         CHECK(*shortcut_info(a).id && *shortcut_info(a).name && *shortcut_info(a).group);
         CHECK(!shortcut_conflict(m, a));

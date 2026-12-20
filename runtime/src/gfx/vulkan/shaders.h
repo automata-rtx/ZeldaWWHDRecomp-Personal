@@ -5,9 +5,11 @@
 #include <vector>
 #include <memory>
 #include "../shader_identity.h"
+#include "fork/bloom.h" // FORK
 #include "shader_source.h"
 #include "Cafe/HW/Latte/LegacyShaderDecompiler/LatteDecompiler.h"
 namespace stereo { struct EyeRows; }
+namespace character_light { struct Params; } // FORK
 
 struct LatteFetchShader;
 namespace gfxvk::vk {
@@ -21,6 +23,29 @@ struct DescriptorRankPlan {
 };
 DescriptorRankPlan make_descriptor_rank_plan(const LatteDecompilerShaderResourceMapping& mapping,
                                              const LatteDecompilerShader& shader);
+// Pre-flattened uniform packing plan built once per Shader (avoids per-16B pointer chasing and 18-slot scans).
+struct UniformCopySpan {
+    uint32_t srcOffset;  // register spans: word offset from aluBase; buffer spans: byte offset into UBO
+    uint32_t dstOffset;  // byte offset into support buffer
+    uint32_t bytes;
+};
+struct UniformBufferGroupPlan {
+    uint32_t bankWordOffset;  // group.kcacheBankIdOffset / 4
+    uint32_t maxEntryEnd;     // max(entry.indexOffset + 16)
+    uint32_t spanStart;
+    uint32_t spanCount;
+};
+struct UniformPackPlan {
+    bool built = false;
+    uint32_t bufferSize = 16;
+    uint16_t activeUniformBlockMask = 0;
+    uint32_t texScaleMask = 0;
+    uint32_t texLodBiasMask = 0;
+    uint32_t texSharpMask = 0;
+    std::vector<UniformCopySpan> regSpans;
+    std::vector<UniformCopySpan> bufSpans;
+    std::vector<UniformBufferGroupPlan> bufGroups;
+};
 // Metadata uses the decompiler's original binding numbers and std140 byte offsets.
 // Vertex descriptors occupy set 0, pixel descriptors set 1. Device modules are
 // created by the draw backend; this cache owns only translation and SPIR-V.
@@ -31,6 +56,10 @@ std::vector<uint32_t> shader_binary_words_exact(const std::shared_ptr<ShaderBina
 struct Shader {
     uint64_t key = 0;
     gfx::ProgramKind kind = gfx::ProgramKind::Other;
+    fork_bloom::Stage bloomStage = fork_bloom::Unknown; // FORK: verified live quality branch
+    int aoStrengthOffset = -1; // FORK: byte offset in the rewritten AO shader's support block
+    int characterOffset = -1; // FORK: live toon lighting parameters
+    bool characterProgram = false, customCharacter = false; // FORK: original and edited program identities
     uint64_t pipelineId = 0;  // portable canonical GLSL+metadata identity, stable before SPIR-V
     bool vertex = false;
     uint32_t gatherUnits = 0;  // pixel: the units it gathers from (area_sample::gathered_units)
@@ -43,6 +72,7 @@ struct Shader {
     LatteDecompilerShaderResourceMapping mapping;
     DescriptorRankPlan descriptorRanks;
     LatteDecompilerOutputUniformOffsets uniforms;
+    UniformPackPlan uniformPlan;
     SpirvWords spirvWords; // shared with the SPIR-V disk cache entry
     std::shared_ptr<ShaderBinary> binary; // CPU result; immutable metadata is already published
     std::string glsl; // Mutable translation scratch, released once the compile is requested.
@@ -131,6 +161,8 @@ bool shader_cache_dirty();
 bool save_shader_cache();
 std::vector<uint32_t> compile_compute(const std::string& source, std::string* error = nullptr);
 std::vector<uint32_t> compile_glsl(const std::string& source, bool vertex, std::string* error = nullptr);
+// FORK: one view read for both regular and cached J3D draws.
+character_light::Params character_params(uint32_t address, uint32_t bytes);
 // Caller-owned CPU scratch; all active bytes are freshly zeroed and packed.
 // eyeRows: receives the rows the eye offset shifted (stereo_projection.h)
 void pack_uniforms_into(const uint32_t* regs, const Shader& shader,

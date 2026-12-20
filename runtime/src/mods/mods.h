@@ -284,6 +284,7 @@ float steer_swing_degrees(bool player_camera);  // camera.cpp, once per logic st
 bool steer_pinch(int phase, float d);           // 0 begin (true: on), 1 move, 2 end
 void steer_reset();                // a state load
 bool camera_turned_by_player();    // camera.cpp: the right stick, the mouse or a swipe turned the camera in the last steps
+bool manual_camera_without_gesture(); // FORK: right stick evaluated separately by the draw path
 // ---- One screen (handheld) mode (one_screen.cpp; rules in ../one_screen.h) ----
 bool one_screen_enabled();         // on for this session (decided at start)
 bool one_screen_active();          // ... and the controller acts as the GamePad

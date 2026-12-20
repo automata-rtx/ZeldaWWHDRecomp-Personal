@@ -12,10 +12,25 @@
 #include <cstdint>
 
 #include "t60/t60.h"
+#include "fork/hybrid.h" // FORK
 
 float t60_camera_frame_take(int slot, float* pending) {
     static uint32_t frame[2] = {~0u, ~0u};
     static float amount[2] = {0, 0};
+    // FORK: manualCamera multiplies its rates by dt. Convert this physical
+    // sample to a rate exactly once. A held camera consumes the accumulated
+    // movement at dt=1. Additional calls in one execute see the same rate.
+    if (fork::hybrid::active() && t60::active()) {
+        static uint64_t last[2] = {~0ull, ~0ull};
+        const uint64_t sample = t60::steps_run();
+        if (last[slot] != sample) {
+            last[slot] = sample;
+            amount[slot] = *pending / (wwhd_t60_dt > 0 ? wwhd_t60_dt : 1.f);
+            *pending = 0;
+        }
+        frame[slot] = ~0u;
+        return amount[slot];
+    }
     if (!t60::active()) {
         frame[slot] = ~0u;
         const float v = *pending;

@@ -16,8 +16,10 @@ Exit 2: no start line (no portable load, or the run did not get there).
 Exit 4 (INTERP): a run had frame interpolation on. Comparison runs play at 30 fps: with interpolation on, how many logic
 steps a stage change takes follows the audio threads' wall-clock frames (the new play scene waits for the audio
 system's first dynamic wave), so the stage entry can move by a step and the runs are not comparable.
+Exit 5 (HYBRID): a legacy start comparison includes a run that activated experimental Hybrid 60.
 Used by cliff_check.sh and compare.py.
 """
+import json
 import os
 import re
 import sys
@@ -66,6 +68,34 @@ def interp_message(run, line):
             "WWHD_INTERP_AT_STEP / WWHD_INTERP_FPS / scenario 60 fps mode); not a valid comparison" % (run, line.strip()))
 
 
+def hybrid_on(run):
+    """Block legacy verdicts on Hybrid captures, including partial logs."""
+    log = os.path.join(run, "log")
+    if os.path.exists(log):
+        with open(log, errors="replace") as stream:
+            if any("[hybrid] fixed 60" in line or "[hybrid-test]" in line for line in stream):
+                return True
+    for filename in ("options.json", "perf.json"):
+        try:
+            with open(os.path.join(run, filename), encoding="utf-8-sig") as stream:
+                data = json.load(stream)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        if filename == "options.json":
+            if ("WWHD_TEST_HYBRID_SWITCH" in data or
+                    re.match(r"\s*\+?0*[1-9]", str(data.get("WWHD_FORK_HYBRID_FPS", "")))):
+                return True
+        elif str(data.get("mode", "")).lower().startswith(("hybrid", "hopshybrid", "switch")):
+            return True
+    return False
+
+
+def hybrid_message(run):
+    return f"HYBRID: {run} records Hybrid 60 activation. Use the experimental Hybrid checks."
+
+
 def describe(s):
     return "mTimer %d, old-stage seeds %s" % s if s else "no portable-state start"
 
@@ -80,6 +110,11 @@ def main(argv):
     if len(args) not in (1, 2):
         print(__doc__)
         return 2
+    if len(args) == 2 or timer is not None or were is not None:
+        for r in args:
+            if hybrid_on(r):
+                print(hybrid_message(r))
+                return 5
     for r in args:
         line = interp_on(r)
         if line:

@@ -99,6 +99,7 @@ void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic
 // tests: the scripted scenario's time (input_sdl apply_scenario), for WWHD_T60_TEST_CONVERT_FROM
 void test_scenario_time(double t);
 double test_scenario_time();  // the last one set (-1: none yet); WWHD_TEST_WARP_AT=tSECONDS:... (savestate.cpp)
+void reset_pair();  // FORK: abandon a replaced state's scheduling decisions
 bool active();      // the steps of the running 30 Hz frame are N > 1 (selected, the passes fit, no fallback)
 bool sub_step();    // this pass is a step before the tick30 step (an in-between pass whose converted processes execute)
 bool tick30();      // this pass is a tick30 step (the logic pass; every pass without true 60)

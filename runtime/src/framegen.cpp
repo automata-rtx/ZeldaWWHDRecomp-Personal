@@ -2,6 +2,9 @@
 // From Nycolazs/WindWakerHD-Android-Plus (vk/reproj.cpp 84b0ff2) via GreenNaugahyde/ZeldaWWHDRecompAndroid
 // v0.9.9 (db65d60), MPL-2.0 (their camera capture in camera_draw_orig and OP_FRAMEGEN_CAMERA).
 #include "framegen.h"
+#if WWHD_DECOMP
+#include "fork/hybrid.h"
+#endif
 
 #include <atomic>
 #include <cstdlib>
@@ -9,6 +12,7 @@
 
 #include "aspect.h"
 #include "gfx/renderer.h"
+#include "gfx/taa.h"
 #include "gx2/gx2_cmd.h"
 #include "interp.h"
 #include "runtime.h"
@@ -35,6 +39,9 @@ void set_chosen(bool on) {
     LOG("[framegen] 60 fps (generated) %s%s", on ? "chosen" : "off", on && !available() ? " (needs the Vulkan renderer: not running)" : "");
 }
 bool requested() {
+#if WWHD_DECOMP
+    if (fork::hybrid::active()) return false; // FORK: keep the return choice without generating extra frames.
+#endif
     if (!chosen() || !render::vulkan()) return false;
     static const bool logged = [] {
         LOG("[framegen] 60 fps (generated) on: an in-between frame after each real one%s", env_override() ? " (WWHD_FRAMEGEN=1)" : "");
@@ -47,7 +54,7 @@ bool requested() {
 // Camera layout (camera_draw, 024FFC40; interp.cpp): near +0xCC, far +0xD0, fovy +0xD4, eye +0xDC,
 // center +0xE8, up +0xF4. Read after camera_draw: the camera as the scene was drawn with it.
 void camera_drawn(uint32_t cam, uint32_t flags) {
-    if (!requested() || !cam) return;
+    if (!cam) return;
     float v[kCameraWords - 1];
     for (int i = 0; i < 3; i++) {
         v[i] = (float)ldf32(cam + 0xDC + 4 * i);
@@ -58,6 +65,7 @@ void camera_drawn(uint32_t cam, uint32_t flags) {
     v[10] = (float)ldf32(cam + 0xCC);
     v[11] = (float)ldf32(cam + 0xD0);
     v[12] = aspect::scene_tan_half_fovy(v[9]);
+    taa::jitter(v[13], v[14]);  // (temporal anti-aliasing: this pass's jitter, 0 while off)
     uint32_t w[kCameraWords];
     memcpy(w, v, sizeof v);
     w[kCameraWords - 1] = flags;

@@ -1,6 +1,7 @@
 // cheapib: cheap in-between frames (decomp build, fast mode only). See cheapib.h.
 #include "cheapib/cheapib.h"
 #include "cheapib/render_replay.h"
+#include "fork/hybrid.h" // FORK
 
 #include <atomic>
 #include <pthread.h>
@@ -258,7 +259,10 @@ void frame_begin(bool hold, bool interp) {
         const bool in = interp && step >= v.from && step < v.from + v.n;
         v.kind = !in ? -1 : !hold ? 0 : v.phase == int(step % 3) + 1 ? v.phase : -1;
     }
-    g.replay = hold && interp && g.have_logic && !(ver().on && ver().kind > 0);
+    // FORK: Hybrid's midpoint runs collision and world updates inside dScnPly_Draw.
+    // It also rewrites the display-list slots the original tick recorded. Do
+    // not reuse those lists before or after it, even on presentation-only passes.
+    g.replay = !fork::hybrid::active() && hold && interp && g.have_logic && !(ver().on && ver().kind > 0);
     g.interp_pass = interp;
     g.calls = 0;
     g.last_kind = !hold ? 0 : g.replay ? 2 : 1;

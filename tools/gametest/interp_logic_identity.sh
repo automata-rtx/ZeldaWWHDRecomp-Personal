@@ -1,6 +1,6 @@
 #!/bin/zsh
 # interp_logic_identity.sh EXE GAME SAVE STATE OUT [VAR=value ...]
-# Frame interpolation must only change what is drawn between logic steps: this check plays the same
+# Render interpolation compatibility. This check plays the same
 # scripted route at 30 fps (interpolation off), 60 fps and 120 fps (unpaced, so every step gets all its
 # in-between frames) and compares the game logic step by step with compare.py: Link, camera, cM_rnd
 # seeds, sound starts, a hash of every process after each execute, the save-info block at the end. The
@@ -23,6 +23,8 @@ set -u
 zmodload zsh/datetime
 exe=${1:A} game=${2:A} save=${3:A} state=${4:A} out=${5:A}; shift 5
 here=${0:A:h}
+source $here/legacy_mode.sh
+legacy_mode_args "$@" || exit $?
 end=${END:-24}
 load=${LOAD:-3400}
 stick=${ROUTE_STICK:-0.5-3.5:0:1,4-5.5:1:0.3,6-8:-0.7:0.7,12-14:0:-1,15-16.5:0.6:0.8,19-21:-1:0}
@@ -61,6 +63,7 @@ run() {  # run EXE NAME FPS [VAR=value ...]
     done
     pkill -9 -P $pid 2>/dev/null; kill -9 $pid 2>/dev/null; wait $pid 2>/dev/null
     rm -rf $d/save $d/states $d/user
+    legacy_mode_log "$d/log" || exit $?
     grep -q '\[test\] origin' $d/log && [ -f $d/test_done ] && { echo "$name: done"; return 0; }
     cp $d/log $out/$name.bootfail$attempt.log
   done
@@ -105,5 +108,5 @@ if [ -n "${BASE:-}" ]; then
   echo "== base build vs this build, 30 fps"
   python3 $here/compare.py $out/base30 $out/new30full $end || bad=1
 fi
-echo "logic identity: $([ $bad = 0 ] && echo PASS || echo FAIL)"
+echo "render interpolation logic identity: $([ $bad = 0 ] && echo PASS || echo FAIL)"
 exit $bad

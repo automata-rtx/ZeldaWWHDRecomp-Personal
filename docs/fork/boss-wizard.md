@@ -1,0 +1,19 @@
+# Wizzrobe (D0) follow-up
+
+In `d_a_wz.cpp`, `daWZ_Execute` bypasses the legacy whole-frame guard for Hybrid pairs. `wz_begin` and `wz_motion` handle normal modes 0–8, cast interruption, hammer recovery, ordinary and lethal recoil, yaw, gravity, BG correction, animation and native shapes. A fresh hit owns mode 10 before the next launch. The velocity-first recoil curve includes the last 0.25-unit excursion from speed 2 to rest.
+
+`body_atari_check` keeps the accepted light-arrow object through cylinder shutdown. Ice and light requests begin on the next pair. Both passes then enter `c_damagereaction.cpp::enemy_ice`, which owns the frozen cylinder. Wizzrobe's byte A4C is the freeze type, set to 2, not the shared mode at A4D. `draw_SUB` calls active `enemy_fire` twice so its sphere follows the selected joint. Initialization draws random lifetimes on the closing pass.
+
+`action_tama_dousa` retains water, ground, expiry, At and Tg priority. No native reflection exists. Impact 104 stops submission. Ground fire 103 turns and registers twice. Expiry at timer 1 holds travel before the closing poll. Door animation runs both halves. Door creation, wave selection, warp RNG, partner checks, death switches and demo scripts remain on the decision pass. Check for a duplicate door, early drop or changed warp after a collision near a transition.
+
+Run `tests/hybrid_wizard.ps1` and `tests/hybrid_mini_combat.ps1`. The wizard fixture runs actor dispatch with synthetic services, including ice ownership, damage calculation, animation and BG. It checks both hit phases, transition clocks, lethal travel against a closed-form path, stopped recoil, hammer, expiry, water, moving ground, persistent fire and one door request. The mini suite also syntax-checks the transformed actor.
+
+## Frozen enemy shatter
+
+In Hybrid, `c/c_damagereaction.cpp::enemy_ice` stops a block at a delivered shattering hit before another move, or at the corrected terrain contact before another push. It retires the cylinder immediately. `daWZ_Execute` skips its second background correction on that terminal path. A pending shatter keeps its ordinary or special variant in the actor's negative freeze timer. The collision status must still belong to the same process.
+
+The next eligible closing call consumes the result before calling the effects and item services. It issues one burst, sound, drop request, optional death switch, carry cancellation if needed, deletion and actor save. An extra movement pass could shift the drop, and repeating the decision could spend a second item roll or write progression twice. A skipped closing call leaves the result pending through the next midpoint. Normal thaw still uses the freeze countdown. Stock and legacy True logic retain their original hit and movement order.
+
+`tests/hybrid_wizard.ps1` now runs the shared service, including its hit reader and `ice_bg_check`. The fixture starts a free block at height 115 with zero vertical speed and forward speed 16. At half and full intervals its heights are 115.625 and 115, and its forward distances are 8 and 16. These values are exact in binary. Walls at 6 and 14 stop it on different passes. A wall at 17 misses. The first wall disappears before the closing poll. Ground checks distinguish vertical speeds of −40 and −41 at correction. Other cases cover both hit phases, competing hit types, late light, a missed close, hit stop, repeated and nested calls, stale status, slot reuse, thaw and legacy controls.
+
+Collision results, terrain correction, rendering, sound, inventory and save services are synthetic. The checks count requests and inspect their arguments. Live collision production, a moving carrier, actual pickup and persistence, hand and rod matrices, burn joints and the full summon and death sequences still need encounter validation. No game run.

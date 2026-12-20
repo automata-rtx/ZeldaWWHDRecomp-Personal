@@ -1,5 +1,6 @@
 // Link's name on the save file being played (player_name.h).
 #include "player_name.h"
+#include "fork/hero_mode.h" // FORK
 
 #include <cstring>
 #include <mutex>
@@ -119,6 +120,14 @@ void test_rename() {
 }
 
 void service(Cpu* c) {
+    // FORK: share the rename path's validated save pointer and guest-thread handoff.
+    const uint32_t active = save_info();
+    fork_hero::control.service(active ? active + kCardInfo : 0, active && ss::in_gameplay() ? slot(active) : -1,
+        [](uint32_t addr) { return ld8(addr); },
+        [c](uint32_t flags, bool enabled) {
+            Cpu call = *c;
+            guest_call(&call, GC(0x0271FC70), {flags, uint32_t(enabled)}); // fileSelectHD_slotSetHeroMode
+        });
     test_rename();
     std::u16string name;
     {

@@ -4,6 +4,9 @@
 #include "gfx/display_modes.h"
 #include "gfx/gamepad_backdrop_options.h"
 #include "gfx/auto_pip_options.h"
+#include "fork/character_light.h" // FORK
+#include "fork/bloom.h" // FORK
+#include "fork/hero_mode.h" // FORK
 #include "platform/touch_options.h"
 #include <mutex>
 // In-game settings overlay: the Dear ImGui user interface (see overlay.h). The renderers draw the
@@ -75,6 +78,7 @@
 #include "text_entry.h"
 #include "../aspect.h"
 #include "gfx/stereo.h"
+#include "gfx/vulkan/leiasr.h"
 #include "gfx/hdr.h"
 #include "../crashrec.h"
 #include "../game_languages.h"
@@ -113,6 +117,12 @@ namespace gfxvk { bool buffer_cache_enabled(); unsigned submission_pool_slots();
 #include "../interp.h"
 #if WWHD_DECOMP
 #include "../t60/t60.h"  // (Frame rate: true logic)
+#include "fork/motion.h" // FORK
+#include "fork/hybrid.h" // FORK
+#include "fork/hybrid_direct.h"
+#endif
+#if defined(_WIN32) || WWHD_DECOMP
+#include "fork/scope_settings.h"
 #endif
 #include "../interp_pacing.h"
 #include "../runtime.h"
@@ -155,22 +165,36 @@ std::atomic<bool> g_open{false};
 std::atomic<int> g_perf{int(PerfOverlay::Off)};  // PerfOverlay
 std::atomic<bool> g_stereo_pointer_visible{false};
 PerfAverage g_average;
+// FORK: performance readouts follow the latched cap, not the saved return rate.
+int hybrid_output() {
+#if WWHD_DECOMP
+    return fork::hybrid::output();
+#else
+    return 0;
+#endif
+}
 #if WWHD_DECOMP
 // the decomp build's true logic: logic steps a second with every true-60 step counted (t60::steps_run; the logic
 // steps/s of g_average count 30 Hz frames: 30 while true 60 runs), over 2-second windows (sampled with g_average)
 struct T60Rate {
     double t0 = 0, rate = 0;
     uint64_t s0 = 0;
-    void sample(double t) {
+    int lastCap = 0;
+    void sample(double t, int cap) {
+        if (cap != lastCap) { lastCap = cap; t0 = rate = 0; } // FORK: separate A/B intervals.
         const uint64_t s = t60::steps_run();
         if (t0 == 0 || t < t0) t0 = t, s0 = s;
         else if (t - t0 >= 2.0) rate = double(s - s0) / (t - t0), t0 = t, s0 = s;
     }
     // "True logic: N 2 chosen, 59.9 steps/s" (empty while N 1 is chosen and no true-60 step ran)
     std::string line() const {
+        char b[96];
+        if (const int cap = hybrid_output()) {
+            snprintf(b, sizeof b, "Hybrid 60 Hz, %d fps cap, %.1f logic steps/s", cap, rate);
+            return b;
+        }
         const int n = t60::requested_n();
         if (n <= 1 && rate < 31) return {};
-        char b[96];
         snprintf(b, sizeof b, "True logic: %d steps per frame chosen, %.1f logic steps/s", n, rate);
         return b;
     }
@@ -649,6 +673,13 @@ void tab_saves() {
         ImGui::EndDisabled();
         if (loaded) help("Gives your hero a new name on this save file, up to 16 characters (the file select shows the first 8). It's kept the next time you save.");
         else note("Load a save file first.");
+        // FORK: this is part of the active file, so keep it out of settings.ini.
+        const auto hero = fork_hero::control.view();
+        bool enabled = loaded && hero.enabled;
+        ImGui::BeginDisabled(!loaded || hero.slot < 0);
+        if (ImGui::Checkbox("Hero Mode", &enabled)) fork_hero::control.request(hero, enabled);
+        ImGui::EndDisabled();
+        if (loaded) help("Doubles damage and disables heart drops. Save in-game to keep this change.");
     }
     heading("Save states");
     const bool full = ss::full_states();
@@ -929,6 +960,11 @@ std::string performance_report() {
     interp::display_hz_seen(&d.seenLo, &d.seenHi);
     // the drawn rate: frame interpolation's (capped to the display) or the original 30
     d.fps = interp::mode() == 1 ? interp::output_fps() : 30;
+    if (const int cap = hybrid_output()) { // FORK
+        h.fps = "Hybrid 60 Hz, " + std::to_string(cap) + " fps cap";
+        h.keepGameSpeed = -1;
+        d.fps = cap;
+    }
     h.display = reporthdr::display_line(d);
     report = reporthdr::format(h) + report;
     return report;
@@ -957,6 +993,46 @@ static void shader_cache_section() {
     }
 #endif
 }
+
+#if WWHD_DECOMP
+// FORK: only change the hybrid request. The ordinary rate remains the return choice.
+void hybrid_controls(bool enabled, bool forced) {
+    const int cap = fork::hybrid::fps();
+    bool on;
+    if (check("Hybrid 60 Hz (experimental)", enabled, &on, !forced))
+        post_changed([on, cap] {
+            if (on) gx2::set_uncapped(false);
+            fork::hybrid::request(on, cap);
+        });
+    help("Run gameplay at 60 Hz and interpolate up to the output cap. Uncheck to return to your previous rate. "
+         "Choosing a different frame rate also turns hybrid off.");
+    if (!enabled) return;
+    if (forced) {
+        note("Output capped at %d fps by WWHD_FORK_HYBRID_FPS for this session.", cap);
+        return;
+    }
+
+    ImGui::PushID("hybrid");
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Output cap (fps)");
+    for (int rate : {60, 75, 90, 100, 120, 144, 165, 175, 240}) {
+        char label[8];
+        snprintf(label, sizeof label, "%d", rate);
+        flow::next(flow::check(label));
+        if (radio(label, cap == rate)) post_changed([rate] { fork::hybrid::request(true, rate); });
+    }
+    // Apply once on release so dragging doesn't restart pacing and write settings at every tick.
+    static int custom = 0;
+    if (!custom) custom = cap;
+    ImGui::SetNextItemWidth(flow::item_width(260, "Custom cap", 80));
+    ImGui::SliderInt("Custom cap", &custom, 60, 240, "%d fps", ImGuiSliderFlags_AlwaysClamp);
+    if (ImGui::IsItemDeactivatedAfterEdit() && custom != cap)
+        post_changed([rate = custom] { fork::hybrid::request(true, rate); });
+    if (!ImGui::IsItemActive()) custom = 0;
+    help("Choose 60 to 240 fps. Ctrl-click to type an exact cap.");
+    ImGui::PopID();
+}
+#endif
 
 void tab_graphics() {
     if (!render::platform()) shader_cache_section();
@@ -999,7 +1075,12 @@ void tab_graphics() {
     int m = interp::mode(), f = interp::fps();
 #if WWHD_DECOMP
     // the decomp build's true logic (t60/t60.h): its own choices below; every other choice returns to 30 logic steps
-    const int tn = t60::requested_n();
+    // FORK: don't mark the return rate selected. Its radio must still accept a click.
+    const bool forced = fork::hybrid::forced() != 0;
+    const bool hybrid = fork::hybrid::requested();
+    if (hybrid) m = -1;
+    const int tn = hybrid ? 1 : t60::requested_n();
+    ImGui::BeginDisabled(forced);
     static constexpr auto logic30 = [] { interp::set_true_logic(1); };
 #else
     constexpr int tn = 1;
@@ -1043,7 +1124,22 @@ void tab_graphics() {
          "messages, menus and stage changes still run at 30 steps. 90 needs a 90 or 180 Hz display or variable\n"
          "refresh (as 90 fps above; elsewhere it runs as 60 fps true logic). 120 needs a 120 Hz display and a\n"
          "fast computer (experimental).");
-    if (t60::n_from_env()) note("Set by WWHD_T60_STEPS for this start (not saved).");
+    ImGui::EndDisabled();
+    if (!hybrid && t60::n_from_env()) note("Set by WWHD_T60_STEPS for this start (not saved).");
+    hybrid_controls(hybrid, forced); // FORK
+    if (tn > 1 && fork::motion::pose_on()) { // FORK
+        bool smooth = fork::motion::smoothStride.load();
+        if (ImGui::Checkbox("Smooth Link's running pose", &smooth))
+            post_changed([smooth] { fork::motion::smoothStride.store(smooth); });
+        help("Keep Link's body and feet in sync as he runs or strafes. Turn off to compare. "
+             "Movement speed, controls and camera stay the same.");
+    }
+    if (tn > 1 && fork::motion::stable_camera()) { // FORK
+        bool smooth = fork::motion::smoothFreeCamera.load();
+        if (ImGui::Checkbox("Smooth free camera at rest", &smooth))
+            post_changed([smooth] { fork::motion::smoothFreeCamera.store(smooth); });
+        help("After turning the camera, keep its movement in sync with Link while the right stick is centered.");
+    }
 #endif
     // the display's refresh rate, and what the chosen rate draws on it (interp::output_fps)
     if (const int hz = interp::display_hz(); hz > 0) {
@@ -1119,7 +1215,8 @@ void tab_graphics() {
              "phone at 120 fps about a quarter less render time, up to a tenth more frames, fewer late frames).\n"
              "Needs the Vulkan renderer and \"Record graphics on a second thread\" (Advanced; on by default\n"
              "on phones).");
-        if (fixed) note("Set by WWHD_RENDER_REPLAY for this start.");
+        if (hybrid) note("Hybrid runs full draws to keep physics and collision in sync."); // FORK
+        else if (fixed) note("Set by WWHD_RENDER_REPLAY for this start.");
         else if (renderReplay != cheapib::render_replay::chosen()) note("Restart the game to apply.");
         else if (const char* why = cheapib::render_replay::inactive_reason()) note("%s", why);
     }
@@ -1156,21 +1253,40 @@ void tab_graphics() {
     }
 #endif
     // debug only, not saved (gx2::uncapped)
+#if WWHD_DECOMP
+    ImGui::BeginDisabled(hybrid && !gx2::uncapped()); // FORK: hybrid always has an output cap.
+#endif
     bool unc;
     if (check("Uncapped (debug: the game runs too fast)", gx2::uncapped(), &unc)) hostui::post([unc] { gx2::set_uncapped(unc); });
     help("Debug only, to see how many frames a second this computer can draw: no frame limit and no\n"
          "vsync. The game counts frames, so it runs faster than normal. The frame rate is in the window\n"
          "title and the performance overlay. Not saved. (With frame interpolation and Keep game speed\n"
          "on, the game logic still keeps 30 steps a second.)");
+#if WWHD_DECOMP
+    ImGui::EndDisabled();
+#endif
 
     heading("Internal resolution");
-    static const float scales[] = {1.0f, 1.5f, 2.0f, 3.0f};
-    static const char* const names[] = {"1x  (1280x720)", "1.5x  (1920x1080)", "2x  (2560x1440)", "3x  (3840x2160)"};
+    static const float scales[] = {1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 6.0f};
+    static const char* const names[] = {"1x  (1280x720)",  "1.5x  (1920x1080)", "2x  (2560x1440)",
+                                        "3x  (3840x2160)", "5x  (6400x3600)",   "6x  (7680x4320)"};
+#ifdef __ANDROID__
+    constexpr int kScales = 4;  // (5x and 6x: too much for a phone)
+#else
+    constexpr int kScales = 6;
+#endif
     float cur = hostui::res_scale();
-    for (int i = 0; i < 4; i++) {
-        if (i) ImGui::SameLine();
+    for (int i = 0; i < kScales; i++) {
+        if (i) flow::next(flow::check(names[i]));
         float s = scales[i];
         if (radio(names[i], std::fabs(cur - s) < 0.01f)) post_changed([s] { hostui::set_res_scale(s); });
+        if (s > 3.0f) help("For powerful graphics cards: several GB more video memory than 3x, above all at wide aspect ratios. The resolution shortcut goes round 1x to 3x only.");
+    }
+    // the factor drawn, where the chosen one is larger than this graphics card's images (gfx/res_limit.h)
+    if (render::g_backend && render::g_backend->drawn_res_scale) {
+        const float drawn = render::g_backend->drawn_res_scale();
+        if (drawn > 0 && drawn < cur - 0.01f)
+            note("Limited to %.3gx: %gx is larger than this graphics card's largest image.", drawn, cur);
     }
 
     heading("Dynamic resolution");
@@ -1250,10 +1366,22 @@ void tab_graphics() {
 #ifdef WWHD_HAS_VULKAN
     if (render::g_backend->api == render::Api::Vulkan) {
         heading("Stereoscopic 3D (experimental)");
+#if WWHD_LEIASR
+        const char* modes[] = {"Off", "Half SBS", "Full SBS", "Top and bottom (TAB)", "LeiaSR (glasses-free 3D monitor)"};
+#else
         const char* modes[] = {"Off", "Half SBS", "Full SBS", "Top and bottom (TAB)"};
+#endif
         int mode = stereo::requestedMode.load();
-        if (ImGui::Combo("3D output", &mode, modes, stereo::Count))
+        if (ImGui::Combo("3D output", &mode, modes, int(std::size(modes))))
             post_changed([mode] { stereo::set_mode(mode); hostui::set("stereoMode", std::to_string(mode)); });
+#if WWHD_LEIASR
+        if (mode == stereo::LeiaSR) {
+            if (const char* text = leiasr::status_text(); *text) note("%s", text);
+            help("For Acer SpatialLabs, Samsung Odyssey 3D and other monitors with the LeiaSR runtime, which comes with the "
+                 "monitor's software. Each eye is drawn at the full resolution and follows your eye position. Use full screen "
+                 "on the 3D monitor at its native resolution; on other monitors the picture stays 2D.");
+        }
+#endif
         float depth = stereo::requestedDepth.load(), convergence = stereo::requestedConvergence.load();
         if (ImGui::SliderFloat("3D depth", &depth, 0.0f, 5.0f, "%.2fx", ImGuiSliderFlags_AlwaysClamp))
             post_changed([depth] { stereo::set_depth(depth); hostui::set("stereoDepth", std::to_string(depth)); });
@@ -1349,6 +1477,47 @@ void tab_graphics() {
         ImGui::EndDisabled();
     }
 #endif
+    // FORK: live controls for the standard textured toon shader.
+    if (render::vulkan()) {
+        namespace light = character_light;
+        heading("Character lighting");
+        auto settings = light::current.load();
+        bool enabled = settings[light::Enabled] != 0;
+        bool changed = ImGui::Checkbox(light::options[light::Enabled].label, &enabled);
+        settings[light::Enabled] = enabled;
+        help("Use Toggle character lighting in Shortcuts (default F8) to compare while playing. "
+             "Affects Link and other characters that share his toon shader.");
+        if (ImGui::Button("Cel preset")) { settings = light::cel; changed = true; }
+        flow::next(flow::button("Original values"));
+        if (ImGui::Button("Original values")) { settings = light::stock; changed = true; }
+        static constexpr const char* tips[] = {
+            "Turn smooth torchlight into bands of color. At 0% the light falls off smoothly.",
+            "Lower this to flatten shading in indirect light. At 100% the original gradient is preserved.",
+            "Adjust the brightness of nearby lights on characters. 100% keeps the original intensity.",
+            "Lower this to soften the bright sheen around the edges of characters.",
+            "Sharpen the boundary between sun and shade. 0% keeps the original transition."
+        };
+        ImGui::BeginDisabled(!settings[light::Enabled]);
+        if (ImGui::Button("Highlight affected materials for 2 seconds"))
+            light::previewUntil.store(light::now_ms() + 2000);
+        help("Affected surfaces flash pink. This checks which parts of the scene use the custom shader.");
+        for (int i = light::LocalCel; i < light::Count; ++i) {
+            int value = settings[i];
+            ImGui::SetNextItemWidth(260);
+            if (ImGui::SliderInt(light::options[i].label, &value, 0, light::options[i].maximum,
+                                 "%d%%", ImGuiSliderFlags_AlwaysClamp)) {
+                settings[i] = uint8_t(value);
+                changed = true;
+            }
+            help(tips[i - light::LocalCel]);
+        }
+        ImGui::EndDisabled();
+        if (changed) {
+            light::previewUntil.store(0);
+            light::current.store(settings);
+            hostui::post([] { hostui::graphics_changed(); });
+        }
+    }
     heading("Effects");
     bool v;
     float bloom = render::bloom_strength() * 100.0f;
@@ -1360,6 +1529,22 @@ void tab_graphics() {
     flow::next(flow::button("Default##bloom"));
     if (ImGui::Button("Default##bloom")) post_changed([] { render::set_bloom_strength(1.0f); });
     help("Glow around bright areas. 100% matches the original game; 0% turns bloom off. Applies immediately.");
+    if (render::vulkan()) { // FORK
+        bool high = fork_bloom::state.requested.load();
+        if (ImGui::Checkbox("3x bloom resolution", &high))
+            post_changed([high] { fork_bloom::state.requested.store(high); });
+        help("Smooth the glow through small openings and around thin edges. Uses more GPU time. "
+             "Turn off for original bloom. The strength setting is preserved.");
+        if (high && !fork_bloom::state.active.load()) {
+            if (fork_bloom::state.seen.load() & fork_bloom::kUnsupported)
+                note("Using original bloom because a shader is incompatible.");
+            else
+                note("Waiting for the game to draw all bloom passes.");
+        }
+    }
+    if (check("Depth of field", render::depth_of_field(), &v)) post_changed([v] { render::set_depth_of_field(v); });
+    help("The game's blur of distant objects. On matches the original game; off shows far islands and scenery "
+         "sharply. The black-and-white scenes keep their look. Applies immediately.");
     float haze = render::horizon_haze() * 100.0f;
     ImGui::SetNextItemWidth(260);
     if (ImGui::SliderFloat("Horizon haze", &haze, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
@@ -1380,6 +1565,19 @@ void tab_graphics() {
     help("Soft shadows of the drifting sky clouds on the sea, islands and characters. Weaker at dusk, off at night. "
          "Off matches the original game.");
     const bool ao_ok = render::feature_available(render::kFeatureAO);
+    // FORK: intensity is separate from the centre/noise corrections below.
+    if (render::vulkan() && ao_ok) {
+        float strength = render::ao_strength() * 100.0f;
+        ImGui::SetNextItemWidth(260);
+        if (ImGui::SliderFloat("Ambient occlusion strength", &strength, 0.0f, 100.0f, "%.0f%%", ImGuiSliderFlags_AlwaysClamp))
+            post_changed([strength] { render::set_ao_strength(strength / 100.0f); });
+        flow::next(flow::button("Off##forkAO"));
+        if (ImGui::Button("Off##forkAO")) post_changed([] { render::set_ao_strength(0.0f); });
+        flow::next(flow::button("Default##forkAO"));
+        if (ImGui::Button("Default##forkAO")) post_changed([] { render::set_ao_strength(1.0f); });
+        help("Controls how much surfaces darken near corners and objects. 100% keeps the original shading. "
+             "0% removes ambient occlusion and keeps cast shadows.");
+    }
     static const char* const ao[] = {"AO: original", "AO: centre fix", "AO: centre + noise fix"};
     for (int i = 0; i < 3; i++) {
         if (i) flow::next(flow::check(ao[i]));
@@ -1432,9 +1630,25 @@ void tab_graphics() {
     flow::next(flow::check("16x anisotropic filtering"), 30);
     if (check("16x anisotropic filtering", render::aniso(), &v, render::feature_available(render::kFeatureAniso)))
         post_changed([v] { render::set_aniso(v); });
-    flow::next(flow::check("Edge smoothing (FXAA)"), 30);
-    if (check("Edge smoothing (FXAA)", render::fxaa(), &v, render::feature_available(render::kFeatureFXAA)))
-        post_changed([v] { render::set_fxaa(v); });
+    {  // Anti-aliasing (#1033, #1056; gfx/aa_choice.h): Original, Off, FXAA, SMAA or Temporal
+        const int mode = render::aa_mode();
+        flow::next(flow::check("Anti-aliasing"), 30);
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::BeginCombo("Anti-aliasing", render::aa::name(mode))) {
+            for (int i = 0; i < render::kAaModes; i++) {
+                const int m = render::aa::kShown[i];
+                if ((m != render::kAaFxaa || render::feature_available(render::kFeatureFXAA)) &&
+                    (m != render::kAaSmaa || render::feature_available(render::kFeatureSMAA)) &&
+                    (m != render::kAaTemporal || render::feature_available(render::kFeatureTAA)) &&
+                    ImGui::Selectable(render::aa::kShownNames[i], m == mode))
+                    post_changed([m] { render::set_aa_mode(m); });
+            }
+            ImGui::EndCombo();
+        }
+        help("Smooths jagged edges of the 3D picture (the HUD and text are not touched). Original: the game's own FXAA, "
+             "as on the Wii U. Off: none at all. FXAA: fast, a little soft. SMAA: finds the edges and blends along them, "
+             "sharper; a little more work for the GPU. FXAA, SMAA and Temporal replace the game's own.");
+    }
     // sharpening and colour saturation (#746, gfx/post_color.h): the 3D picture before the HUD, after FXAA
     float sharpen = render::sharpen() * 100.0f;
     ImGui::SetNextItemWidth(260);
@@ -2746,12 +2960,29 @@ void load_gyro() {
     for (const char* k : motion::kKeys)
         if (hostui::get(k, v)) saved.emplace_back(k, v);
     motion::set_settings(motion::from_saved(saved));
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::precisionGyro.store(hostui::get(fork::scope::precisionKey, v) && v == "1");
+    fork::scope::gyroFov.store(hostui::get(fork::scope::fovKey, v) && v == "1");
+#endif
 }
 // the Gyro dialog (Controls > Controller > Gyro..., gyro_popup.h): what it changes is saved at once
 void gyro_window(bool& open) {
     motion::Settings g = motion::settings(), before = g;
     const bool back = navigation_pressed(input_map::menu_input(input_map::kB));
+#if defined(_WIN32) || WWHD_DECOMP
+    gyro::ScopeOptions scope{fork::scope::precision(), fork::scope::fov()}, previous = scope;
+    if (gyro::dialog(open, g, back, &scope)) g_pad_b_used = true;
+    if (scope.precision != previous.precision) hostui::post([on = scope.precision] {
+        fork::scope::precisionGyro.store(on);
+        hostui::set(fork::scope::precisionKey, on ? "1" : "0");
+    });
+    if (scope.fov != previous.fov) hostui::post([on = scope.fov] {
+        fork::scope::gyroFov.store(on);
+        hostui::set(fork::scope::fovKey, on ? "1" : "0");
+    });
+#else
     if (gyro::dialog(open, g, back)) g_pad_b_used = true;  // B closed the dialog: the menu stays open
+#endif
     open = false;
     if (!(g == before)) save_gyro(g);
 }
@@ -2884,7 +3115,7 @@ std::atomic<bool> g_pairing_opened_menu{false};  // the dialog opened the menu: 
 // Settings' frame, over any tab: a phone waits for its code. Closes by itself once the phone paired
 // (or the code expired); "Don't pair" (or the X, a tap outside, Esc, B) refuses it.
 void remote_pad_pairing_frame() {
-    constexpr const char* kTitle = "Pair an iPhone##remotepad";
+    constexpr const char* kTitle = "Pair a phone##remotepad";
     const auto code = remote_pad::pairing_code();
     const bool open_now = ImGui::IsPopupOpen(kTitle);
     if (!code && !open_now) {
@@ -2902,7 +3133,7 @@ void remote_pad_pairing_frame() {
     }
     ImGui::PushTextWrapPos(popup::wrap_pos(28));
     ImGui::TextWrapped("%s wants to be the GamePad. Type this code in the GamePad app on the phone:",
-                       code->device.empty() ? "An iPhone" : code->device.c_str());
+                       code->device.c_str());
     ImGui::Spacing();
     ImGui::PushFont(nullptr, ImGui::GetFontSize() * 2.4f);  // the code, large enough to read from the couch
     ImGui::Text("%03u %03u", code->code / 1000, code->code % 1000);
@@ -2918,26 +3149,35 @@ void remote_pad_pairing_frame() {
     popup::end();
 }
 
-// Controls > iPhone GamePad
+// Controls > Phone GamePad
 void remote_pad_section() {
-    heading("iPhone GamePad");
+    heading("Phone GamePad");
     bool v;
-    if (check("Use an iPhone as the GamePad", remote_pad::enabled(), &v, !remote_pad::env_forced())) {
+    if (check("Use a phone as the GamePad", remote_pad::enabled(), &v, !remote_pad::env_forced())) {
         remote_pad::set_enabled(v);
         hostui::post([v] { hostui::set("remotePad", v ? "1" : "0"); });
     }
-    help("The GamePad app on an iPhone on this Wi-Fi network shows the GamePad screen and plays its sound; "
+    help("The GamePad app on a phone on this Wi-Fi network shows the GamePad screen and plays its sound; "
          "the controller attached to the phone, its touch screen and its gyro (Gyro: Device gyro) play the "
          "game. The first time, the phone pairs with a code shown here.");
     if (remote_pad::env_forced()) note("WWHD_REMOTE_PAD keeps it on.");
+    // the phone's picture is encoded on the Metal path only (gfx/remote_video.mm); while the option is on, Metal is
+    // the default renderer (render::default_api), but a chosen Vulkan stays
+    if (render::can_choose() && remote_pad::enabled() && render::active() == render::Api::Vulkan)
+        note(render::preferred() == render::Api::Metal
+                 ? "The phone shows the GamePad picture only with Metal: the game uses Metal from the next start."
+                 : "The phone shows the GamePad picture only with Metal (Graphics > Renderer); controls and sound work with Vulkan.");
     const remote_pad::Status st = remote_pad::status();
     if (st.connected) {
         std::string what = st.video ? "the GamePad screen" : "no picture";
         what += st.audio ? " and sound" : "";
         note("Connected: %s%s%s (%s).", st.device.c_str(), st.controller.empty() ? "" : " with ",
              st.controller.c_str(), what.c_str());
+    } else if (st.listening && st.advertised) {
+        note("Waiting for the phone: open GamePad on the phone (UDP port %u).", (unsigned)st.port);
     } else if (st.listening) {
-        note("Waiting for the phone: open GamePad on the iPhone (UDP port %u).", (unsigned)st.port);
+        note("Waiting for the phone: open GamePad on the phone and enter this computer's address (UDP port %u).",
+             (unsigned)st.port);
     }
     if (const size_t n = remote_pad::paired_phones()) {
         note("%zu paired phone%s.", n, n == 1 ? "" : "s");
@@ -3600,6 +3840,17 @@ void controls_camera_page() {
     heading("Camera controls");
     for (const char* id : {"mouse-camera", "direct-camera"}) {
         const auto* entry = mods::manager::find(id);
+#if WWHD_DECOMP
+        // FORK: keep the other modes' mod profile intact.
+        if (fork_camera::selected() && std::string_view(id) == "direct-camera") {
+            bool enabled = fork_camera::direct.load();
+            if (ImGui::Checkbox(entry->name, &enabled))
+                hostui::post([enabled] { fork_camera::save(enabled); });
+            help("Hybrid uses direct horizontal turning by default. This switch is saved separately for Hybrid.");
+            if (enabled) builtin_options(id);
+            continue;
+        }
+#endif
         bool enabled = entry->enabled();
         if (ImGui::Checkbox(entry->name, &enabled)) {
             const std::string key = id;
@@ -3957,7 +4208,7 @@ void perf_window(bool menu_open) {
                 slowWindows = rate > 1 && rate < 29.0 ? slowWindows + 1 : 0;
                 slow = slow ? rate > 1 && rate < 29.5 : slowWindows >= 2;
             }
-            if (slow && interp::mode() == 1 && !interp::paced_interpolation())
+            if (slow && !hybrid_output() && interp::mode() == 1 && !interp::paced_interpolation())
                 ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "Slow motion: %.1f of 30 logic steps/s. Turn on Keep game speed", rate);
         }
 #ifdef __ANDROID__
@@ -3969,7 +4220,7 @@ void perf_window(bool menu_open) {
         ImGui::PlotLines("##ft", U.frame_ms, 120, U.frame_i, nullptr, 0.0f, 50.0f, ImVec2(220, 36));
         ImGui::TextDisabled("%s  %gx  %s", render::api_name(render::active()), hostui::res_scale(), interp::mode_name());
         if (dynres::on()) ImGui::TextDisabled("%s", dynres::status().c_str());
-        if (float share = interp::paced_drawn_share(); share >= 0)
+        if (float share = interp::paced_drawn_share(); share >= 0 && !hybrid_output())
             ImGui::TextDisabled("in-between frames drawn: %.0f%%", share * 100.0f);
     }
     ImGui::End();
@@ -4231,7 +4482,10 @@ void activate_shortcut(int action, KeyOrigin origin) {
         case kAOHires: if (render::feature_available(render::kFeatureAOHires)) render::set_ao_hires(!render::ao_hires()); break;
         case kAniso: if (render::feature_available(render::kFeatureAniso)) render::set_aniso(!render::aniso()); break;
         case kInterpolation: interp::toggle_fps(60); break;
-        case kFXAA: if (render::feature_available(render::kFeatureFXAA)) render::set_fxaa(!render::fxaa()); break;
+        case kCharacterLight: if (render::vulkan()) character_light::toggle(); break; // FORK
+        case kFXAA:  // (Anti-aliasing: Original -> Off -> FXAA -> SMAA -> Temporal -> Original, #1033, #1056)
+            render::set_aa_mode(render::next_aa_mode());
+            break;
         case kPiP:  // as Cmd+G in picture-in-picture and Automatic (there it pins, or peeks at the song list: #694)
             if (hostui::drc_mode() != gfx::kDrcPip && hostui::drc_mode() != gfx::kDrcAuto) { hostui::set_drc_mode(gfx::kDrcPip); hostui::show_drc(true); }
             else hostui::show_drc(!hostui::drc_shown());
@@ -4641,10 +4895,11 @@ ImDrawData* frame(float pw, float ph, void (*renderer_init)()) {
     }
     U.last_present = t;
     g_last_frame = t;
+    const int cap = hybrid_output(); // FORK: start fresh averages when comparing modes or caps.
     g_average.sample(t, gx2::flips_presented(), interp::executed_steps(), int(render::active()),
-                     interp::mode(), interp::fps(), hostui::res_scale());
+                     cap ? -1 : interp::mode(), cap ? cap : interp::fps(), hostui::res_scale());
 #if WWHD_DECOMP
-    g_t60_rate.sample(t);
+    g_t60_rate.sample(t, cap);
 #endif
     read_controller();
     // the game's text prompt shows unless the menu is open over it (the menu has the input then)

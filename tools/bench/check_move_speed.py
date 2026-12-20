@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check actual WWHD_LINK_TRACE displacement from paired 30/60 fps hold-to-boost runs.
+"""Check hold-to-boost compatibility at the original 30 Hz logic rate.
 
 Usage: check_move_speed.py EVIDENCE_DIR [--factor 2] [--stock TRACE]
 EVIDENCE_DIR contains speed-30/{off,on}_01/link.trace and, optionally, speed-60 equivalents
@@ -20,6 +20,8 @@ def read(path):
     rows = [list(map(float, line.split())) for line in Path(path).read_text().splitlines()
             if len(line.split()) == 18]
     assert rows, f"No Link trace rows in {path}"
+    if any(row[4] != 1 for row in rows):
+        raise ValueError(f"{path}: expected original-rate Link updates (dt=1). Use mode-specific checks for substeps.")
     return rows
 
 

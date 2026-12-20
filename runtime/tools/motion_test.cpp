@@ -7,6 +7,7 @@
 #include "motion/dsu.h"
 #include "motion/fusion.h"
 #include "motion/motion.h"
+#include "fork/gyro.h"
 
 #include <atomic>
 #include <cassert>
@@ -264,6 +265,150 @@ static void test_bias_and_noise() {
     c.turn_world(kWorldDown, 10, 0.2f);
     Aim a = c.f.take();
     assert(std::isfinite(c.f.bias().x) && close_to(a.yaw / kDeg, 10, 1.0f));
+}
+
+// FORK: an offset at rest, then two seconds of motion below the standard
+// floor. Feed the same timestamped 240 Hz trace at every VPAD cadence.
+static void test_precision_motion() {
+    using namespace motion;
+    set_aiming(true);
+    const float acc[] = {0, 9.80665f, 0};
+    const float rest[] = {0.03125f, -0.0625f, 0};
+    const float pan[] = {rest[0] + 1.0f / 512, rest[1] - 1.0f / 256, 0};
+    Settings s;
+    s.source = kController;
+    s.tuning.axis = kYawAxis;
+    s.tuning.sensitivity_x = 2;
+    s.tuning.sensitivity_y = 0.5f;
+    s.tuning.invert_x = true;
+    for (int hz : {30, 60, 120}) {
+        set_settings(s);
+        uint64_t sample = 0;
+        auto feed = [&](const float* gyro) {
+            controller_sample(42, 1000000000ull + sample++ * 1000000000ull / 240, gyro, acc);
+        };
+        for (int i = 0; i <= 240; ++i) feed(rest);
+        const VpadMotion start = vpad(false);
+        Aim turn;
+        uint64_t serial;
+        assert(precision_vpad(turn, &serial));
+        double yaw = 0, pitch = 0, error = 0;
+        for (int step = 1; step <= 2 * hz; ++step) {
+            for (int i = 0; i < 240 / hz; ++i) feed(pan);
+            const Aim pending = hybrid_pending_precision();
+            assert(hybrid_pending().yaw == 0 && hybrid_pending().pitch == 0);
+            vpad(true);
+            uint64_t id;
+            Aim again;
+            assert(precision_vpad(again, &id) && id == serial);
+            assert(again.yaw == turn.yaw && again.pitch == turn.pitch);
+            assert(hybrid_pending_precision().yaw == pending.yaw);
+            const VpadMotion pad = vpad(false);
+            ++serial;
+            assert(precision_vpad(turn, &id) && id == serial);
+            assert(turn.yaw == pending.yaw && turn.pitch == pending.pitch);
+            assert(hybrid_pending_precision().yaw == 0 && hybrid_pending_precision().pitch == 0);
+            // Neither precision reads nor previews may rotate the baseline pad.
+            for (int i = 0; i < 3; ++i) assert((pad.dir[i] - start.dir[i]).length() == 0);
+            yaw += turn.yaw;
+            pitch += turn.pitch;
+            const double t = double(step) / hz;
+            error = std::fmax(error, std::fabs(yaw + t / 128));
+            error = std::fmax(error, std::fabs(pitch - t / 1024));
+        }
+        fprintf(stderr, "  precision %d Hz: max integrated error %.3g rad\n", hz, error);
+        // Peak measured 9.31e-10 rad. Allow one float ULP at the final 1/64 rad.
+        assert(error <= 0x1p-29);
+        // Going back to rest must not produce a reverse pan. No new sensor
+        // event on the next VPAD read is also a valid, distinct zero turn.
+        feed(rest);
+        for (int i = 0; i < 2; ++i) {
+            vpad(false);
+            uint64_t id;
+            ++serial;
+            assert(precision_vpad(turn, &id) && id == serial);
+            assert(turn.yaw == 0 && turn.pitch == 0);
+        }
+        feed(pan);
+        controller_gone(42);
+        assert(!precision_vpad(turn) && hybrid_pending_precision().yaw == 0);
+        set_settings(Settings{});
+    }
+    set_aiming(false);
+}
+
+static void test_precision_boundaries() {
+    using namespace motion;
+    Fusion f(Fusion::Profile::Precision);
+    const Vec3 gravity{0, 1, 0};
+    for (int i = 0; i < 500; ++i) f.update(0.004f, {}, gravity, kRollAxis);
+    assert(f.calibrated());
+    for (int i = 0; i < 500; ++i)
+        f.update(0.004f, {0, 0, i % 2 ? 0.0002f : -0.0002f}, gravity, kRollAxis);
+    assert(f.calibrated() && f.take().yaw == 0);
+    const Vec3 bias = f.bias();
+    for (int i = 0; i < 500; ++i) f.update(0.004f, bias + Vec3{0, 0, 0.00125f}, gravity, kRollAxis);
+    // Half gain at the middle of the soft floor, even after a prolonged pan.
+    const float half = f.take().yaw;
+    fprintf(stderr, "  precision half gain: %.3g rad error\n", std::fabs(half - 0.00125));
+    assert(close_to(half, 0.00125f, 1e-8f) && (f.bias() - bias).length() == 0);
+
+    Settings s;
+    s.source = kAuto;
+    s.tuning.invert_y = true;
+    set_settings(s);
+    set_aiming(true);
+    const float acc[] = {0, 9.80665f, 0}, turn[] = {0.25f, -0.5f, 0};
+    uint64_t t = 1000000000;
+    auto feed = [&] { controller_sample(8, t += 4000000, turn, acc); };
+    feed();
+    feed();
+    Aim a;
+    assert(hybrid_pending_precision().yaw == hybrid_pending().yaw);
+    vpad(false);
+    assert(precision_vpad(a) && a.yaw == 0.001f && a.pitch == -0.0005f);
+    feed();
+    report_sensors(8, nullptr);
+    assert(!precision_vpad(a) && hybrid_pending_precision().yaw == 0);
+    feed();  // resume sets a time base
+    vpad(false);
+    assert(precision_vpad(a) && a.yaw == 0 && a.pitch == 0);
+    feed();
+    recalibrate();
+    assert(!precision_vpad(a) && hybrid_pending_precision().yaw == 0);
+    feed();
+    set_aiming(false);
+    assert(hybrid_pending_precision().yaw == 0);
+    vpad(false);  // unobserved precision input still drains
+    set_aiming(true);
+    vpad(false);
+    assert(precision_vpad(a) && a.yaw == 0 && a.pitch == 0);
+    feed();
+    set_touch_play(true);
+    assert(!precision_vpad(a) && hybrid_pending_precision().yaw == 0);
+    device_sample(t += 4000000, turn, acc);
+    device_sample(t += 4000000, turn, acc);
+    assert(hybrid_pending().yaw > 0 && hybrid_pending_precision().yaw == hybrid_pending().yaw);
+    vpad(false);
+    assert(!precision_vpad(a) && a.yaw == 0 && a.pitch == 0);
+    set_touch_play(false);
+    const float phone_acc[] = {0, 0, 9.80665f}, phone_turn[] = {0, 0, -0.5f};
+    remote_sample(t += 4000000, phone_turn, phone_acc, 0);
+    remote_sample(t += 4000000, phone_turn, phone_acc, 0);
+    assert(hybrid_pending().yaw > 0 && hybrid_pending_precision().yaw == hybrid_pending().yaw);
+    vpad(false);
+    assert(!precision_vpad(a));
+    s.source = kMouse;
+    set_settings(s);
+    mouse_motion(10, 5);
+    assert(hybrid_pending().yaw > 0 && hybrid_pending_precision().yaw == hybrid_pending().yaw);
+    vpad(false);
+    uint64_t mouse_id, off_id;
+    assert(!precision_vpad(a, &mouse_id));
+    set_settings(Settings{});
+    vpad(false);
+    assert(!precision_vpad(a, &off_id) && off_id == mouse_id + 1);
+    set_aiming(false);
 }
 
 static void test_dsu_packets() {
@@ -596,6 +741,8 @@ static void test_settings_and_sources() {
     set_settings(d);  // restarts on the new port
     before = g.yaw;
     g.frame(vpad(false));
+    Aim excluded;
+    assert(!motion::precision_vpad(excluded));
     assert(close_to(g.yaw, before, 1e-4f));
     set_settings(Settings{});
     assert(status().rfind("Gyro off", 0) == 0);
@@ -688,12 +835,31 @@ static void test_remote_source() {
     const float before=camera.yaw;
     camera.frame(vpad(false));
     assert(close_to(camera.yaw,before,1e-4f));
+    // Steam's menu closing (paused, then not) discards unread motion as a reconnect does; staying unpaused does not
+    for(int i=0;i<100;i++)remote_sample(t+=4000000,right,acc,1);
+    set_remote_paused(false);
+    camera.frame(vpad(false));
+    assert(!close_to(camera.yaw,before,1e-4f));
+    for(int i=0;i<100;i++)remote_sample(t+=4000000,right,acc,1);
+    set_remote_paused(true);
+    // FORK: F1 capture must discard pending motion immediately and ignore
+    // packets while the overlay owns input, even before it closes.
+    const float captured=camera.yaw;
+    camera.frame(vpad(false));
+    assert(close_to(camera.yaw,captured,1e-4f));
+    for(int i=0;i<100;i++)remote_sample(t+=4000000,right,acc,1);
+    camera.frame(vpad(false));
+    assert(close_to(camera.yaw,captured,1e-4f));
+    set_remote_paused(false);
+    const float resumed=camera.yaw;
+    camera.frame(vpad(false));
+    assert(close_to(camera.yaw,resumed,1e-4f));
     // other sources ignore the phone
     s.source=kController;
     set_settings(s);
     for(int i=0;i<100;i++)remote_sample(t+=4000000,right,acc,0);
     camera.frame(vpad(false));
-    assert(close_to(camera.yaw,before,1e-4f));
+    assert(close_to(camera.yaw,resumed,1e-4f));
     set_settings(Settings{});
 }
 
@@ -778,16 +944,21 @@ static void test_deck_gyro() {
     assert(is_steam_virtual_pad(0x28de, 0x11ff) && is_steam_virtual_pad(0x045e, 0x028e, 5) && !is_steam_virtual_pad(0x045e, 0x028e));
 }
 
+#include "fork/gyro_aim_test.h"  // FORK: compare integrated gyro turns across logic rates
+
 int main() {
     test_aim_conventions();
     test_game_reading();
+    test_gyro_step_input();
     test_bias_and_noise();
+    test_precision_motion();
+    test_precision_boundaries();
     test_dsu_packets();
     test_dsu_loopback();
     test_settings_and_sources();
     test_device_source();
     test_remote_source();
     test_deck_gyro();
-    puts("motion_test: aim conventions (player space, yaw, roll; SDL and Cemuhook), game reading, bias, sensitivity/invert, "
-         "mouse, device switching, phone sensor rotation/reset, the iPhone GamePad, timestamps, DSU packets and loopback, settings, Steam Deck gyro under Steam Input passed");
+    puts("motion_test: aim conventions (player space, yaw, roll; SDL and Cemuhook), game reading, bias, precision gyro, sensitivity/invert, "
+         "mouse, device switching, phone sensor rotation/reset, the Phone GamePad, timestamps, DSU packets and loopback, settings, Steam Deck gyro under Steam Input passed");
 }
