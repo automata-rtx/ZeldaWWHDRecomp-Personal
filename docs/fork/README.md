@@ -1,8 +1,8 @@
 # Wind Waker HD personal fork
 
-The baseline is **pre-release**. Compare upstream changes on
-**codex/upstream-integration** in both repositories. See the
-[integration checks](upstream-integration.md) and [Windows build instructions](build.md).
+**`main` is the playtested baseline in both forks.** Use **Wind Waker HD (dev)**
+for the promoted build. See the [integration record](upstream-integration.md)
+and [Windows build instructions](build.md).
 
 For experimental [Hybrid 60](hybrid-60.md#what-counts-as-correct), the ideal
 1000 Hz simulation follows the original 30 Hz trajectory, speed, timing and
@@ -22,7 +22,7 @@ Accept a changed outcome only when a more precise interaction explains it.
 | [Hybrid camera](hfr-play-issues.md#right-stick-timing) | **Controls → Camera → Direct right-stick camera** defaults on in Hybrid. Other modes keep their own setting. |
 | [Stick timing](hfr-play-issues.md#right-stick-timing) | Free camera and aiming use elapsed time in true-logic play. No sensitivity change is needed when switching rates. |
 | [Sky, waves and camera release](hfr-sky-sea.md) | Enabled by default. Hybrid bypasses unchanged-draw replay. Disable replay for comparisons in other modes. |
-| [Controller gyro](controller-gyro.md) | **Controls → Controller → Gyro**. Select the controller and check both sensor streams. |
+| [Controller gyro](controller-gyro.md) | **Controls → Controller → Gyro**. Sensor status, precision aim and FOV scaling for the telescope and Picto Box. |
 
 For Hybrid, start with the [control and sailing checks](hybrid-60.md#control-and-sailing-checks).
 See [coverage](hybrid-60.md#implementation-and-coverage), [remaining 30 Hz work](hybrid-60.md#remaining-original-rate-work)
@@ -35,14 +35,14 @@ touchpad, with the other controlling touch input, remains planned.
 
 ## Maintaining the fork
 
-- Test upstream merges separately before promoting them to `pre-release`.
-  Promote milestones to `main`.
+- Develop on `pre-release` with the [game fork](https://github.com/automata-rtx/wwhd)
+  on `fork/pre-release`. Start both from the promoted milestone. Test future
+  upstream merges on separate branches before bringing them into development.
 - Keep fork logic in `runtime/src/fork/`, tests in `runtime/tools/fork/` and
   scripts in `tools/fork/`. Use small `FORK:` hooks in upstream files and
   prefix new settings with `fork.` where possible.
-- For game-side changes, push [wwhd](https://github.com/automata-rtx/wwhd/tree/fork/pre-release)
-  on `fork/pre-release` before updating the `decomp` pointer here. Published
-  builds pin a commit. [Local builds](build.md#build-and-update) can use
-  a verified snapshot of uncommitted code.
+- Push game changes first, then pin that commit as `decomp` here. Promote
+  tested milestones to both `main` branches in the same order. [Local builds](build.md#build-and-update)
+  can use a verified snapshot of uncommitted code.
 - Update the relevant feature note with controls, code entry points and
   remaining checks. Keep game data, caches and build outputs out of Git.

@@ -16,6 +16,12 @@ try {
         Export-KnockbackBlock '^struct T60drSpeedMove \{.*?^static void t60dr_fall_left\(.*?^\}'
     } | Set-Content "$out/flight.inc" -Encoding utf8
     Export-KnockbackBlock '^    const bool freshLaunch = [^;]+;' | Set-Content "$out/start.inc" -Encoding utf8
+    Export-KnockbackBlock '^    bool first = t60::dt\(\) == 1.0f \|\| t60::first_step\(\), count = .*?dr->mDownTimers\[i\]--;' |
+        Set-Content "$out/count.inc" -Encoding utf8
+    $wall = Export-KnockbackBlock '^    if \(dr->mKnockbackSpeed != 0.0f && react == 0 && dr->mAcch.ChkWallHit\(\)\).*?^        dr->mKnockbackSpeed = 0.0f;'
+    $wall.Replace('dr->mAcch.ChkWallHit()', 'touch') | Set-Content "$out/wall.inc" -Encoding utf8
+    Export-KnockbackBlock '^        if \(dr->mDownTimers\[0\] == 0\) \{' | Set-Content "$out/allow.inc" -Encoding utf8
+    Export-KnockbackBlock '^        \} else if \(dr->mDownTimers\[0\] == 1 .*?^        \}' | Set-Content "$out/pitch.inc" -Encoding utf8
     $condition = Export-KnockbackBlock '^    if \(dr->mAcch.ChkGroundHit\(\) && \(freshLaunch .*?\) \{'
     $condition.Replace('dr->mAcch.ChkGroundHit()', 'hit') | Set-Content "$out/impact.inc" -Encoding utf8
     Export-KnockbackBlock '^            f32 dt = t60::dt\(\);\s+f32 quarter = 0.25f;.*?(?=^            // HD: disabled modes)' |

@@ -24,13 +24,42 @@ constexpr int TRUE=1,FALSE=0,MODE_STEER_MOVE_e=1,MODE_PADDLE_MOVE_e=2,PART_STEER
 enum {daSFLG_SAIL_ON_e=1,daSFLG_FLY_e=2,daSFLG_JUMP_e=4,daSFLG_JUMP_OK_e=8,
       daSFLG_UNK80000000_e=16,daSFLG_UNK100_e=32};
 struct cXyz { float x=0,y=0,z=0; };
-struct Angle { short y=0; };
+struct Angle { short y=0,x=0,z=0; };
+using csXyz=Angle;
+static int fireEdge, equipped, ammo, attempts, fired, locks, empty, status=0x3f;
+static bool failSpawn, rlock, eventActive, leaveCannon;
+constexpr int MODE_CANNON_e=3, dItemNo_BOMB_BAG_e=7, daSFLG_SHOOT_CANNON_e=64;
+namespace ShipProcedure { constexpr int procCannon=3; }
+namespace ShipExecTarget = ShipProcedure;
+namespace ShipExecSound { constexpr int JA_SE_LK_SHIP_CANNON_FIRE=8; }
+namespace shipTail { constexpr int JA_SE_ITEM_TARGET_OUT=9, JA_SE_LK_SHIP_CANNON_MOVE=10; }
+static int dComIfGp_getDoStatus(){return status;}
+static int dComIfGp_getSelectItem(int i){return i==equipped ? dItemNo_BOMB_BAG_e : 0;}
+static int dComIfGs_getBombNum(){return ammo;}
+static bool CPad_CHECK_TRIG_X(int){return fireEdge&1;}
+static bool CPad_CHECK_TRIG_Y(int){return fireEdge&2;}
+static bool CPad_CHECK_TRIG_Z(int){return fireEdge&4;}
+static bool CPad_CHECK_TRIG_HD1(int){return fireEdge&8;}
+static bool CPad_R_LOCK_BUTTON(int){return rlock;}
+static bool ship_isCameraInverted(){return false;}
+static void mDoAud_seStart_simple(int s){assert(s==shipTail::JA_SE_ITEM_TARGET_OUT); ++empty;}
 struct Wall { bool ChkWallHit(){return false;} int GetWallAngleY(){return 0;} };
 static float wind=.5f, trigger, mast=20;
 static bool jump, swift, obstacle, brake, ride=true;
 static int sounds, launches, apex;
 static cXyz windDir{0,0,1};
 struct daShip_c {
+    short mProcVar0=0,mProcVar1=0,mCannonAngleX=0x3000,mCannonAngleY=0,m03A8=0;
+    float mForceMoveRate=0;
+    cXyz mCannonPos;
+    struct { struct { float mRate,mFrame; } mFrameCtrl; } head;
+    decltype(head)* mpHeadAnm=&head;
+    int proc=0;
+    void setProc(int v){proc=v;}
+    bool isProc(int v){return proc==v;}
+    BOOL procCannon_init();
+    BOOL procCannon();
+    void cannonSpawn();
     unsigned mBsPcId=1, flags=daSFLG_SAIL_ON_e;
     int mCurMode=1,mLandTimer=0,mPart=1,mBodyAnmFileIdx=2,mSwiftSailActive=0,mpGrid=0;
     int mTornadoActor=0,mWhirlActor=0,mAcchCirNum=0,mPitchOffsetSpeed=0,mControllAngleSpeed=0;
@@ -45,9 +74,9 @@ struct daShip_c {
     struct { int get(){return 0;} } mpBodyAnm;
     void onStateFlg(int bits){flags|=bits; launches+=!!(bits&daSFLG_JUMP_e); apex+=!!(bits&daSFLG_UNK100_e);}
     bool checkStateFlg(int bits){return flags&bits;}
-    bool checkNextMode(int){return false;}
+    bool checkNextMode(int m){return m==MODE_CANNON_e && leaveCannon;}
     bool checkFrontObstacle(){return obstacle;}
-    void seStart(int,cXyz*){++sounds;}
+    void seStart(int s,cXyz*){++sounds; fired+=s==ShipExecSound::JA_SE_LK_SHIP_CANNON_FIRE;}
     void setControllAngle(short a){mControllAngle=a;}
     void setSailAngle(){}
     void setPartOnAnime(int){}
@@ -63,7 +92,7 @@ struct daShip_c {
 namespace shipTail {
 constexpr int SAIL_POWER_DOWN=1,SAIL_POWER_UP=2,daPyStts1_PICTO_BOX_AIM_e=4;
 int playerStatus1(int){return 0;}
-int eventRun(int){return 0;}
+int eventRun(int){return eventActive;}
 bool swiftSailEnabled(int){return swift;}
 void setSailGridTimer(int,int){}
 }
@@ -185,6 +214,18 @@ template<class T> T* actorMngView(unsigned addr){
 }
 #define fopAcM_posMove(a,p) fopAcM_posMoveRegister(1,2)
 #define fopAcM_posMoveF(a,p) fopAcM_posMoveFRegister(1,2)
+struct ShipExecPlay { int mItemBombNumCount; };
+static ShipExecPlay inventory;
+static ShipExecPlay* ship_exec_play(){return &inventory;}
+static daShip_c projectile;
+static Angle launchAngle;
+static daShip_c* spawn(Angle* a){++attempts; launchAngle=*a; return failSpawn?nullptr:&projectile;}
+#define PSMTXMultVec(...) ((void)0)
+#define ShipExec_makeBombParameter(...) 0
+#define ShipExec_fastCreate(type,prm,pos,room,angle,...) spawn(angle)
+#define ShipExec_forceCameraLockOn(...) (++locks)
+#define ShipExec_setBombNoGravityTime(b,n) assert(n==8)
+#define ship60_markAnm(...) ((void)0)
 #include "ship.inc"
 Ship60Start s_ship60MovePitch;
 
@@ -497,7 +538,142 @@ static void swiftBoundary(bool late,int side,bool cross,bool enabled,bool press,
             late,side,cross,enabled,saveWind.mWindY,w.mTactWindAngleY,windDir.x,windDir.z);
     }
 }
+static void cannonStep(daShip_c& a,bool first,int edge) {
+    boat=&a;
+    ++wwhd_t60_step_counter;
+    if(first) ++ship_counter;
+    wwhd_t60_first=first;
+    wwhd_t60_tick30=!first;
+    fireEdge=edge;
+    const BOOL ran=a.procCannon();
+    assert(ran);
+    a.cannonSpawn();
+}
+static void cannonTests(){
+    for(bool late:{false,true}) for(int button:{1,2,4,8}) for(bool dry:{false,true}) {
+        daShip_c a;
+        a.mCurMode=MODE_CANNON_e;
+        a.procCannon_init();
+        equipped=button==1?0:button==2?1:button==4?2:-1;
+        attempts=fired=locks=empty=inventory.mItemBombNumCount=0;
+        ammo=dry?0:3;
+        if(late) cannonStep(a,true,0);
+        for(int t=0;t<=61;++t){
+            const bool first=(t%2)==late;
+            if(t==15) wwhd_t60_step_counter+=2; // frozen pair without actor turns
+            // Independent edges immediately before and exactly at expiry.
+            if(t==60) ammo=3;
+            const int edge=t==0||t==60 ? button : t==59 ? (button==8?1:8) : 0;
+            if(t==59 && button==8) equipped=0;
+            cannonStep(a,first,edge);
+            const int shots=int(!dry) + (t>=60);
+            const int age=t%60;
+            const int timer=59-age;
+            hybridCheck("cannon-fire",2*a.mProcVar0+a.mProcVar1==timer && attempts==shots &&
+                locks==shots && fired==shots && empty==dry && inventory.mItemBombNumCount==-shots,
+                "late=%d button=%d dry=%d t=%d timer=%d expected=%d attempts=%d shots=%d",
+                late,button,dry,t,2*a.mProcVar0+a.mProcVar1,timer,attempts,shots);
+        }
+    }
+    for(bool late:{false,true}) for(int reject=0;reject<5;++reject){
+        daShip_c a;
+        a.mCurMode=MODE_CANNON_e;
+        a.procCannon_init();
+        attempts=0;
+        if(late) cannonStep(a,true,0);
+        equipped=reject==0?1:0;
+        status=reject==1?0:0x3f;
+        eventActive=reject==2; ride=reject!=3; leaveCannon=reject==4;
+        cannonStep(a,!late,1);
+        eventActive=leaveCannon=false; ride=true; status=0x3f; equipped=0;
+        cannonStep(a,late,0);
+        hybridCheck("cannon-gate",!attempts && !a.mProcVar0,"late=%d reject=%d",late,reject);
+    }
+    for(bool late:{false,true}){
+        daShip_c a;
+        a.mCurMode=MODE_CANNON_e;
+        a.procCannon_init();
+        attempts=0;
+        if(late) cannonStep(a,true,0);
+        cannonStep(a,!late,1);
+        // One event-owned step interrupts reload and shifts the ready phase.
+        eventActive=true;
+        cannonStep(a,late,8);
+        eventActive=false;
+        for(int i=1;i<=62;++i) cannonStep(a,(i%2)!=late,i==59?1:0);
+        hybridCheck("cannon-gate",attempts==1 && !a.mProcVar0,
+            "late=%d early or buffered shot after event",late);
+        cannonStep(a,!late,8);
+        cannonStep(a,late,0);
+        hybridCheck("cannon-gate",attempts==2,"late=%d lost fresh edge after event",late);
+    }
+    for(bool late:{false,true}) for(bool lock:{false,true}){
+        daShip_c a;
+        a.mCurMode=MODE_CANNON_e;
+        a.procCannon_init();
+        a.mStickMVal=1;
+        a.mStickMAng=0x4000;
+        rlock=lock;
+        attempts=0;
+        cannonStep(a,true,late?0:1);
+        const int firstHull=a.shape_angle.y;
+        const bool firstFired=attempts==int(!late);
+        cannonStep(a,false,late?1:0);
+        const int hullAtFire=late ? int(a.shape_angle.y) : firstHull;
+        const int yaw=lock?0:384;
+        hybridCheck("cannon-aim",attempts==1 && a.mCannonAngleY==yaw &&
+            firstFired && launchAngle.y==hullAtFire+(late ? yaw : yaw/2) && launchAngle.x==-0x1000 &&
+            a.checkStateFlg(daSFLG_SHOOT_CANNON_e),"late=%d lock=%d yaw=%d",late,lock,launchAngle.y);
+    }
+    rlock=false;
+    daShip_c a;
+    a.mCurMode=MODE_CANNON_e;
+    a.procCannon_init();
+    attempts=fired=locks=inventory.mItemBombNumCount=0;
+    failSpawn=true;
+    cannonStep(a,true,1|8);
+    cannonStep(a,false,1);
+    failSpawn=false;
+    cannonStep(a,true,0);
+    cannonStep(a,false,0);
+    hybridCheck("cannon-gate",attempts==1 && !fired && !locks &&
+        !inventory.mItemBombNumCount && a.mProcVar0==28,"failed spawn retried or charged");
+    a.procCannon_init();
+    cannonStep(a,true,0);
+    cannonStep(a,false,1);
+    hybridCheck("cannon-gate",attempts==2 && fired==1 && locks==1,"re-entry");
+    // Re-enter immediately after a closing shot. No previous reload debt.
+    a.procCannon_init();
+    cannonStep(a,true,1);
+    cannonStep(a,false,0);
+    hybridCheck("cannon-gate",attempts==3 && fired==2 && locks==2,"stale half after re-entry");
+    a.procCannon_init();
+    cannonStep(a,true,0);
+    cannonStep(a,false,1);
+    wwhd_t60_steps=1; wwhd_t60_dt=1;
+    cannonStep(a,false,0);
+    wwhd_t60_steps=2; wwhd_t60_dt=.5f;
+    cannonStep(a,true,0);
+    hybridCheck("cannon-gate",attempts==4 && a.mProcVar0==28 && !a.mProcVar1,"stale half after full step");
+    // Legacy True keeps first-step input and stock consumes a full step.
+    mode=0;
+    a.procCannon_init();
+    attempts=0;
+    cannonStep(a,true,0);
+    cannonStep(a,false,1);
+    assert(!attempts && !a.mProcVar0);
+    cannonStep(a,true,1);
+    cannonStep(a,false,0);
+    assert(attempts==1 && a.mProcVar0==29 && !a.mProcVar1);
+    wwhd_t60_steps=1; wwhd_t60_dt=1;
+    a.procCannon_init();
+    cannonStep(a,false,1);
+    assert(attempts==2 && a.mProcVar0==29);
+    wwhd_t60_steps=2; wwhd_t60_dt=.5f; mode=1;
+    sounds=0;
+}
 int main(){
+    cannonTests();
     ramp(-1);
     ramp(1);
     for(int side:{0,1,-1}) for(bool paddle:{false,true}) route(paddle,side);

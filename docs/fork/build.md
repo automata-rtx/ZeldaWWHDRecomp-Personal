@@ -1,12 +1,19 @@
 # Windows decomp build
 
-Use Git Bash at the repository root. The scripts expect a prepared toolchain
-and one development install. Set these variables to override the defaults.
+## Desktop build
+
+**Wind Waker HD (dev)** opens `F:/DevelopmentProjects/WWHD-upstream/Wind Waker HD.exe`.
+This is the former upstream test installation, with its saves, settings and caches
+in place. **Wind Waker HD (previous)** opens the older `WWHD-dev` installation
+with its own saves. Leave it untouched when updating the active build.
+
+Use Git Bash at the repository root. Clear any old `WWHD_DEV` override
+before building. The scripts use these defaults.
 
 | Variable | Default or required contents |
 |---|---|
 | `WWHD_TC` | `F:/DevelopmentProjects/wwhd-toolchain` with `llvm-mingw-20260922-ucrt-x86_64`, `vulkan/include`, `vulkan/libvulkan-1.a`, `dl/python-embed.zip` and a `venv` with CMake and Ninja |
-| `WWHD_DEV` | `F:/DevelopmentProjects/WWHD-dev`. Keep this separate from the release install. |
+| `WWHD_DEV` | `F:/DevelopmentProjects/WWHD-upstream` |
 | `WWHD_WUA` | Path to the existing game archive. First setup reads it in place. |
 
 ## Build and update
@@ -28,7 +35,7 @@ shortcuts. The desktop shortcut should target `Wind Waker HD.exe` in `WWHD_DEV`.
 
 For **decomp edits**, commit inside `decomp/` first. Packaging requires a clean
 checkout and pins its HEAD. Between the two build commands, run
-`python tools/fork/seed-decomp-src.py . "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}"`
+`python tools/fork/seed-decomp-src.py .`
 to populate `data/decomp-src` from Git and verify its digest without a download.
 Push that commit before publishing the updated parent pointer.
 
@@ -38,7 +45,7 @@ path. From Git Bash at the repository root, run
 
 ```bash
 export PATH="$(cygpath -u "${WWHD_TC:-F:/DevelopmentProjects/wwhd-toolchain}/venv/Scripts"):$PATH"
-test -f "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}/data/install.json" &&
+test -f "${WWHD_DEV:-F:/DevelopmentProjects/WWHD-upstream}/data/install.json" &&
 bash tools/fork/build-windows.sh runtime &&
 bash tools/fork/build-windows.sh decomp &&
 python -B tools/fork/local-package.py &&
@@ -51,18 +58,6 @@ The launcher's version uses the parent Git commit and can stay the same
 across edits. Match the source revision printed by packaging to setup's
 revision and check that the repair finished building `data/bin/wwhd-decomp.exe`.
 The local SDK has no download URL and cannot be distributed.
-
-## Isolated comparison build
-
-The authorized second installation is `F:/DevelopmentProjects/WWHD-upstream`.
-Export `WWHD_DEV=F:/DevelopmentProjects/WWHD-upstream` **before** the local
-build commands above. Use the same directory for every update. Its desktop
-shortcut is **Wind Waker HD (upstream test)**. Keep saves and caches local.
-
-For initial staging only, omit the install.json check and pass `--fresh` to
-`local-package.py`. This requires an explicit, nonexistent destination.
-Run `setup-dev.sh` with the same variable exported. It reads the archive
-in place. Keep the normal one-install rule outside this comparison.
 
 ## Incremental builds
 

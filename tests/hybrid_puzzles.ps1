@@ -8,9 +8,10 @@ try {
     function Export-PuzzleFunctions([string]$actor, [string[]]$names) {
         $file = if ($actor -eq 'event') { 'decomp/wwhd_src/d/d_event.cpp' } else { "decomp/wwhd_src/d/actor/d_a_$actor.cpp" }
         if ($actor -eq 'lib') { $file = 'decomp/wwhd_src/SSystem/SComponent/c_lib.cpp' }
+        if ($actor -eq 'orders') { $file = 'decomp/wwhd_src/f_op/f_op_actor_mng_2.cpp' }
         $source = Get-Content $file -Raw
         foreach ($name in $names) {
-            $pattern = "(?m)^(?:static )?\w+ $name\([^;{}]*?\) \{(?:[^\r\n]*\}|[\s\S]*?^\})"
+            $pattern = "(?m)^(?:static )?(?:inline )?\w+ $name\([^;{}]*?\) \{(?:[^\r\n]*\}|[\s\S]*?^\})"
             $found = [regex]::Matches($source, $pattern)
             if ($found.Count -ne 1) { throw "Cannot isolate $name in $file" }
             $found[0].Value
@@ -32,9 +33,28 @@ try {
             'daTag_Event_c::actionHunt2','daTag_Event_c::actionMjReady','daTag_Event_Execute'
     } | Set-Content "$out/puzzles.inc" -Encoding UTF8
     & {
+        Export-PuzzleFunctions swc00 'daSwc00_Create','daSwc00_Execute'
+        Export-PuzzleFunctions warphr 'daWarphr_c::get_return_count','daWarphr_c::check_warp',
+            'daWarphr_c::normal_execute','daWarphr_c::checkOrder','daWarphr_c::eventOrder','daWarphr_c::_execute'
+        Export-PuzzleFunctions obj_warpt 'used','ride_CB','daObj_Warpt_c::_ride','takePotRide',
+            'daObj_Warpt_c::modeEventWarp','daObj_Warpt_c::modeProc','daObj_Warpt_c::_execute'
+    } | Set-Content "$out/entries.inc" -Encoding UTF8
+    # The guest loader supplies the big-endian member function table.
+    $pot = Get-Content decomp/wwhd_src/d/actor/d_a_obj_warpt.cpp -Raw
+    $pot -creplace '(?ms)^static WarptModeEntry mode_tbl\[5\] = \{.*?^\};','static WarptModeEntry mode_tbl[5];' |
+        Set-Content "$out/warpt.cpp" -Encoding utf8
+    & $Compiler -std=c++20 -DGABI_GAME_BUILD=1 -DGABI_T60=1 -ffp-contract=off -isystem decomp/wwhd_src/include `
+        -isystem decomp/tools/verify/include -isystem runtime/include -fsyntax-only "$out/warpt.cpp" `
+        decomp/wwhd_src/d/actor/d_a_swc00.cpp decomp/wwhd_src/d/actor/d_a_warphr.cpp
+    if ($LASTEXITCODE) { throw 'Entry actor production syntax check failed' }
+    & {
         Get-Content 'decomp/wwhd_src/include/d/d_event_order_t60.h' | Where-Object { $_ -notmatch '^#(include|pragma)' }
         Export-PuzzleFunctions event 'EventControl::order','EventControl::beforeFlagProc','EventControl::demoCheck',
-            'EventControl::checkStart','EventControl::checkChange','EventControl::check'
+            'EventControl::potentialCheck','EventControl::endProc','EventControl::checkStart','EventControl::checkChange','EventControl::check'
+        'namespace shutter {'
+        Export-PuzzleFunctions btd 'gohmaShutterPending'
+        Export-PuzzleFunctions orders 'order','event_prio','fopAcM_orderOtherEventIdRegister','fopAcM_orderPotentialEvent'
+        '}'
         Export-PuzzleFunctions obj_magmarock 'daObjMagmarock_ride_call_back','daObjMagmarock::Act_c::stay_proc_init',
             'daObjMagmarock::Act_c::stay_proc','daObjMagmarock::Act_c::quake_proc_init'
         $lib = Get-Content 'decomp/wwhd_src/SSystem/SComponent/c_lib.cpp' -Raw
@@ -59,7 +79,7 @@ try {
     & $Compiler -static -std=c++20 -ffp-contract=off -Wall -Wextra -Werror "-I$out" -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_puzzles.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) { throw 'Puzzle compilation failed' }
     $failed = @()
-    foreach ($case in 'actors','queue','slab','trap') {
+    foreach ($case in 'actors','entries','queue','slab','trap') {
         & "./$out/check.exe" $case
         if ($LASTEXITCODE) { $failed += $case }
     }

@@ -62,7 +62,7 @@ try {
         Export-CutPath '08' '^static inline bool lk_checkParry\(.*?^BOOL daPy_lk_c::procCutL\(\) \{.*?^\}'
         Export-CutPath '08' '^static inline BOOL lk_procCutExA\(.*?^BOOL daPy_lk_c::procCutExA\(\) \{.*?^\}'
         Export-CutPath '08' '^BOOL daPy_lk_c::procCutKesa\(\) \{.*?^\}'
-        'BOOL daPy_lk_c::execute() { const u32 b = gabi::ea(this); const bool freshLanding = false;'
+        'BOOL daPy_lk_c::execute() { const u32 b = gabi::ea(this); const bool freshLanding = false, liveTerrain = false;'
         Export-CutPath '04' '^    if \(t60::dt\(\) != 1.0f && !t60::first_step\(\) && s_lkT60ProcHold.tag.*?^    \}'
         Export-CutPath '04' '^    static hybridLink::cut::Combo combo.*?^    \}'
         Export-CutPath '04' '^    lkT60_procOpen\(.*?;'

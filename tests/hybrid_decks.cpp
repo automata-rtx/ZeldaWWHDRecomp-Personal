@@ -95,12 +95,14 @@ u32 wwhd_t60_step_counter, wwhd_t60_tick30, wwhd_t60_exec_proc;
 }
 static s16 carrierYaw,profile=0x7B;
 static u32 meshSlot=5,doorSlot=8;
+static u32 attackKind=0;
 namespace gabi {
 u32 ea(Carrier*) { return 72; }
 template<class T> T load(u32 p) {
     if(p==100+0x0e) return profile;
     if(p==72) return meshSlot;
     if(p==88) return doorSlot;
+    if(p==0x4010) return attackKind;
     if(p==500+0x500) return 1;
     if(p==500+0x594) return 88;
     if(p==100+0x32a) return carrierYaw;

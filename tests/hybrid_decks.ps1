@@ -84,7 +84,7 @@ Export-DeckActor $ship 'pirateChase','path_move_call_back' | Set-Content "$out/c
 ) | Set-Content "$out/door.inc"
 Set-Content "$out/knob.cpp" ($door.Replace('static void* sMessageManager;', 'static gptr<void> sMessageManager;'))
 Export-DeckActor $ship 'executeShip','daObjPirateship::Act_c::set_mtx','daObjPirateship::Act_c::setDeckMtx','daObjPirateship::Act_c::_execute' | Set-Content "$out/ship.inc"
-Export-DeckActor $raft 'daObj_Ikada_c::_ride','daObj_Ikada_c::_execute','daObj_Ikada_c::_pathMove','daObj_Ikada_c::pathMove','daObj_Ikada_c::modePathMoveTerry','daObj_Ikada_c::modeStopTerry','daObj_Ikada_c::setMtx','daObj_Ikada_c::setDeckMtx' | Set-Content "$out/raft.inc"
+Export-DeckActor $raft 'searchPlayerDistance','daObj_Ikada_c::_ride','daObj_Ikada_c::_execute','daObj_Ikada_c::_pathMove','daObj_Ikada_c::pathMove','daObj_Ikada_c::modePathMoveTerryInit','daObj_Ikada_c::modePathMoveTerry','daObj_Ikada_c::modeStopTerry','daObj_Ikada_c::modeStopTerryInit','daObj_Ikada_c::modeStopBombTerry','daObj_Ikada_c::setCollision','daObj_Ikada_c::checkTgHit','daObj_Ikada_c::setMtx','daObj_Ikada_c::setDeckMtx' | Set-Content "$out/raft.inc"
 # Syntax check with real actor headers. The offline compiler has no guest
 # data image, so declare Ikada's glue-initialized tables without initializers.
 $tables = $raft -replace '(?m)^(static \w+ \w+) = \{.*\};','$1;' -replace '(?ms)static ModeFuncs mode_tbl\[\] = \{.*?^    \};','static ModeFuncs mode_tbl[13];'

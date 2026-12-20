@@ -38,7 +38,7 @@ def main():
     parser.add_argument("--fresh", action="store_true",
                         help="Stage an SDK in a new, explicitly named WWHD_DEV directory")
     args = parser.parse_args()
-    dev = Path(os.environ.get("WWHD_DEV", ROOT.parent / "WWHD-dev")).resolve()
+    dev = Path(os.environ.get("WWHD_DEV") or ROOT.parent / "WWHD-upstream").resolve()
     tc = Path(os.environ.get("WWHD_TC", ROOT.parent / "wwhd-toolchain"))
     if args.fresh:
         if not os.environ.get("WWHD_DEV") or dev.exists():

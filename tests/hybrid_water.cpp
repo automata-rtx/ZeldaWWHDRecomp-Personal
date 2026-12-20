@@ -891,9 +891,170 @@ static void circle(int phase,float speed,bool replace=false,float startRadius=30
         }
     }
 }
+#include "d/actor/d_a_player_shipride_t60.h"
+namespace tiltTest {
+#define divideSignedPPC(a,b) ((a)/(b))
+#include "damp.inc"
+#undef divideSignedPPC
+namespace player_demo {
+    enum { daPyProc_DEMO_BOSS_WARP_e=0xC9, daPyStts0_SHIP_RIDE_e=0x10000,
+           ANM_WARPIN=0xD6, ANM_WARPOUT=0xD7, ANM_WARPOUTFIRST=0xDF, daPyItem_BOKO_e=0x101 };
+}
+namespace player02 {
+    enum { daPyStts0_SHIP_RIDE_e=0x10000 };
+    struct ship_c { unsigned char pad[0x636],mPaddleMode; };
+}
+#define cLib_addCalcAngleS damp
+struct Passenger {
+    unsigned mBsPcId=17, mCurProc=0x88;
+    be<s16> mShipRideAngleX, mShipRideAngleZ, mShipRideAngleXSpeed, mShipRideAngleZSpeed;
+    unsigned placements;
+    struct { int param; int getParam0(){return param;} } mDemo;
+    int mModeFlg,status,mProcVar6,mEquipItem,mFrameCtrlUnder[1],mStaffIdx;
+    float mNormalSpeed,gravity;
+    struct {float y;} speed;
+    void commonProcInit(int proc){mCurProc=proc;}
+    void setSingleMoveAnime(int,float,float,int,float){}
+    void deleteEquipItem(int){CHECK(false);}
+    void setOldRootQuaternion(int,int,int){CHECK(false);}
+    void setShipRidePosUseItem(){CHECK(false);}
+    unsigned lk_getShipActor(){return 0x100d0000;}
+    void lk_onPlayerStatus0(int bit){status|=bit;}
+    bool dComIfGp_checkPlayerStatus0(int,int bit){return status&bit;}
+    float lkT60_endRate(int*){return 1;}
+    void dComIfGp_evmng_cutEnd(int){CHECK(false);}
+    void initShipRideUseItem(int,int);
+    BOOL dProcBossWarp_init();
+    BOOL dProcBossWarp();
+    void setShipRidePos(int snap) {
+        CHECK(snap==1);
+        ++placements;
+        place(gabi::at<fopAc_ac_c>(0x100d0000));
+    }
+    void place(fopAc_ac_c* sh) {
+#include "tilt.inc"
+    }
+};
+#undef cLib_addCalcAngleS
+#include "warp.inc"
+struct Axis {
+    int angle, speed;
+    Axis sample(int target,bool pitch,double t) const {
+        const int delta=s16(target-s16(angle+speed));
+        const int raw=s16(pitch ? int(speed+.75*delta) : speed+int(std::floor(delta*.5)));
+        const int v=std::clamp(raw,-1024,1024);
+        const int drag=std::min(std::abs(v),std::max(pitch?256:48,std::abs(v)/5));
+        const int change=v-(v<0?-drag:drag)-speed;
+        return {s16(angle+int(t*speed+change*t*(t-1)/2)),speed+int(change*t)};
+    }
+};
+static void run() {
+    auto* sh=gabi::at<fopAc_ac_c>(0x100d0000);
+    for(int first:{0,1}) for(int sign:{-1,1}) {
+        auto& p=*gabi::at<Passenger>(0x100c0000);
+        p.mBsPcId=17; p.mCurProc=0x88;
+        p.mShipRideAngleX=p.mShipRideAngleZ=p.mShipRideAngleXSpeed=p.mShipRideAngleZSpeed=0;
+        sh->mBsPcId=45;
+        Axis x{sign*32760,sign*397}, z{-sign*37,sign*31};
+        p.mShipRideAngleX=x.angle; p.mShipRideAngleXSpeed=x.speed;
+        p.mShipRideAngleZ=z.angle; p.mShipRideAngleZSpeed=z.speed;
+        for(int i=first;i<32;++i) {
+            step(i);
+            sh->shape_angle.x=s16(sign*(i<5?-32001:i<16?19753:2349));
+            sh->shape_angle.z=s16(sign*(i<5?12000:i<16?-18765:0));
+            const double t=(i%2 && i!=first)?1:.5;
+            Axis a=x.sample(sh->shape_angle.x,true,t),b=z.sample(sh->shape_angle.z,false,t);
+            p.place(sh);
+            p.mCurProc=i%2?0x88:0x89;
+            p.place(sh);
+            step(i,2); p.place(sh);
+            CHECK(p.mShipRideAngleX==a.angle && p.mShipRideAngleXSpeed==a.speed);
+            CHECK(p.mShipRideAngleZ==b.angle && p.mShipRideAngleZSpeed==b.speed);
+            CHECK(t60::dt()==.5f);
+            if(i%2) {x=a;z=b;}
+        }
+    }
+    // Enter through the demo initializer, then run established body pairs.
+    // A procedure entered on the opening holds its body until the next pair.
+    for(int first:{0,1}) for(int param:{1,2}) {
+        auto& p=*gabi::at<Passenger>(0x100c0000);
+        p.mBsPcId++; p.mCurProc=0x88; p.placements=0;
+        p.mDemo.param=param; p.status=0; p.mModeFlg=0;
+        p.mShipRideAngleX=p.mShipRideAngleZ=p.mShipRideAngleXSpeed=p.mShipRideAngleZSpeed=0;
+        sh->shape_angle.x=2048; sh->shape_angle.z=-2048;
+        step(first);
+        CHECK(p.dProcBossWarp_init() && p.mCurProc==0xC9);
+        CHECK(p.placements==unsigned(param==2) && p.status==(param==2?0x10000:0));
+        if(!first) { step(1); lkT60ShipRide_held(&p); }
+        Axis pitch{0,p.mShipRideAngleXSpeed},roll{0,p.mShipRideAngleZSpeed};
+        for(int i=2;i<10;++i) {
+            step(i);
+            sh->shape_angle.x=i<4?2048:-350;
+            sh->shape_angle.z=i<4?-2048:254;
+            CHECK(p.dProcBossWarp());
+            CHECK(!p.mShipRideAngleX && !p.mShipRideAngleZ);
+            if(param==1) {CHECK(!p.placements);continue;}
+            CHECK(p.placements==unsigned(i));
+            const double t=i%2?1:.5;
+            const Axis a=pitch.sample(sh->shape_angle.x,true,t);
+            const Axis b=roll.sample(sh->shape_angle.z,false,t);
+            hybridCheck("boss-warp",p.mShipRideAngleXSpeed==a.speed && p.mShipRideAngleZSpeed==b.speed,
+                "entry=%d step=%d speed=(%d,%d) expected=(%d,%d)",first,i,
+                int(p.mShipRideAngleXSpeed),int(p.mShipRideAngleZSpeed),a.speed,b.speed);
+            if(i%2) {pitch.speed=a.speed;roll.speed=b.speed;}
+        }
+        if(param!=2) continue;
+        // The caller levels angles only. A changed speed or an unrelated
+        // angle edit still starts a fresh half interval on that axis.
+        step(10); CHECK(p.dProcBossWarp());
+        p.mShipRideAngleXSpeed=-72;
+        p.mShipRideAngleZ=1234;
+        const Axis x{0,-72},z{1234,p.mShipRideAngleZSpeed};
+        step(11); CHECK(p.dProcBossWarp());
+        CHECK(p.mShipRideAngleXSpeed==x.sample(sh->shape_angle.x,true,.5).speed);
+        CHECK(p.mShipRideAngleZSpeed==z.sample(sh->shape_angle.z,false,.5).speed);
+        p.status=0;
+        step(12); CHECK(p.dProcBossWarp());
+        CHECK(p.placements==11);
+    }
+    for(int reset=0;reset<7;++reset) {
+        auto& p=*gabi::at<Passenger>(0x100c0000);
+        p.mBsPcId=17; p.mCurProc=0x88;
+        p.mShipRideAngleX=p.mShipRideAngleZ=p.mShipRideAngleXSpeed=p.mShipRideAngleZSpeed=0;
+        sh->shape_angle.x=2048;
+        step(0); p.place(sh);
+        CHECK(p.mShipRideAngleX==-96 && p.mShipRideAngleXSpeed==384);
+        // A second full spring update would already have drifted +768.
+        if(reset==0) ++p.mBsPcId;
+        if(reset==1) ++sh->mBsPcId;
+        if(reset==2) p.mShipRideAngleX=100;
+        if(reset==3) wwhd_t60_step_counter+=2;
+        if(reset==4) p.mCurProc=0xD3;
+        if(reset==5) sh->shape_angle.x=-2048;
+        if(reset==6) p.mShipRideAngleX=p.mShipRideAngleXSpeed=0;
+        step(1);
+        if(reset==6) t60_set_dt(1);
+        p.place(sh);
+        CHECK(p.mShipRideAngleX==(reset==4?2048:reset>=5?0:reset==2?244:48));
+        CHECK(p.mShipRideAngleXSpeed==(reset==4?0:reset==5?-768:reset==6?768:576));
+    }
+    auto& p=*gabi::at<Passenger>(0x100c0000);
+    p.mCurProc=0x88; p.placements=0;
+    p.mShipRideAngleX=p.mShipRideAngleXSpeed=0;
+    sh->shape_angle.x=2048;
+    step(0); p.place(sh);
+    step(1); lkT60ShipRide_held(&p);
+    CHECK(p.placements==1 && p.mShipRideAngleX==0 && p.mShipRideAngleXSpeed==768);
+    // At native cadence one call owns the entire angular update.
+    step(0,0,1); p.place(sh);
+    CHECK(p.mShipRideAngleX==768 && p.mShipRideAngleXSpeed==768 && t60::dt()==1);
+    std::puts("Hybrid ship tilt passed: both phases, angular wrap, reversal, resets and held rider");
+}
+}
 __attribute__((visibility("default"))) int main(){
     void* base=gabi::at<void>(0x10000000);
     CHECK(VirtualAlloc(base,0x200000,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE)==base);
+    tiltTest::run();
     tides();
     controls();
     for(float speed : {0.f,80.f,125.f}) bobbing(speed);

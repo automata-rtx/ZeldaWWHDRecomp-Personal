@@ -3,6 +3,22 @@
 #pragma once
 float wwhd_t60_ran;
 namespace gate {
+namespace wind {
+using lampRate::J3DFrameCtrl;
+constexpr float materialZero=0;
+void materialFrameUpdate(J3DFrameCtrl* ctrl) { ctrl->update(); }
+namespace material_layout {
+struct mDoExt_baseAnm { J3DFrameCtrl mFrameCtrl; u32 play(); };
+}
+struct dWindArrow_c {
+    struct { material_layout::mDoExt_baseAnm mBtkAnm; } mModelInfo;
+    u32 execute();
+};
+struct Power { float mPower; };
+Power power;
+Power* dKyw_get_wind_power() { return &power; }
+#include "arrow.inc"
+}
 struct base_process_class {
     int mProfName;
     unsigned mBsPcId;
@@ -12,6 +28,7 @@ struct base_process_class {
     int calls = 0;
     float dt = 0;
     unsigned mParameters = 0;
+    wind::dWindArrow_c* arrow = nullptr;
 };
 static int wwhd_fork_hlift_profile(){ return 0; }
 static int fpcPause_IsEnable(base_process_class* p,int){ return p->paused; }
@@ -47,6 +64,7 @@ static int wwhd_t60_latch_pending(unsigned key,unsigned stamp) { return key==sho
 static BOOL fpcBs_Execute(base_process_class* p) {
     ++p->calls;
     p->dt=t60::dt();
+    if (p->arrow) return p->arrow->execute();
     return p->detector ? p->detector->_execute() : TRUE;
 }
 #define T60_EXEC_LOGIC(proc) ((void)0)
@@ -94,6 +112,57 @@ static void profiles() {
         CHECK(fpcEx_Execute(&tip) && tip.calls==(start==1?2:1) && tip.dt==(start==1?.5f:1.f));
     }
     heldId=gabi::player=0;
+    // One simulated second of ordinary gameplay. Count the dispatches
+    // separately from the consumer checks in the actor-specific fixtures.
+    gabi::player=0x1000;
+    constexpr int profiles60[] = {
+        0xa8,0xa5,0xab,0x16,0x126, // Link, ship, sail grid, wind arrow, bomb
+        0xbd,0xbc,0xcc,0xf2, // Bokoblin, Moblin, Mothula, dark energy
+        0x6c,0x12a,0x41,0x78,0x44,0x16f // warp, cylinder, pot, lift, raft, Medli
+    };
+    for (int id : profiles60) {
+        base_process_class p{id,id==0xa8 ? 42u : 123u};
+        float elapsed=0;
+        for(int i=0;i<60;++i){
+            sample(i);
+            t60_set_dt(1);
+            CHECK(fpcEx_Execute(&p) && p.calls==i+1 && p.dt==.5f && t60::dt()==1);
+            elapsed+=p.dt;
+        }
+        CHECK(elapsed==30);
+        p.paused=true;
+        sample(0);
+        CHECK(!fpcEx_Execute(&p) && p.calls==60);
+        p.paused=false;
+        wwhd_t60_test_unconvert=id;
+        for(int i=0;i<60;++i){
+            sample(i);
+            t60_set_dt(1);
+            CHECK(bool(fpcEx_Execute(&p))==bool(i&1));
+            CHECK(!(i&1) || p.dt==1.f);
+        }
+        CHECK(p.calls==90);
+        wwhd_t60_test_unconvert=0;
+    }
+    printf("Hybrid dispatch passed for %zu profiles, 60 calls each and 30 in each negative control\n",
+           sizeof(profiles60)/sizeof(profiles60[0]));
+    // Follow the actual wind-arrow execute through its texture animation.
+    // Exact binary rates cross the loop, stop and resume on either half.
+    for (int phase : {0,1}) {
+        base_process_class indicator{0x16,123};
+        wind::dWindArrow_c arrow{};
+        indicator.arrow=&arrow;
+        float expected=0;
+        for (int i=0; i<120; ++i) {
+            sample(i+phase);
+            float rate=i<37 ? 1.f : i<58 ? 0.f : .75f;
+            wind::power.mPower=rate;
+            CHECK(fpcEx_Execute(&indicator));
+            expected=std::fmod(expected+rate*.5f,13.f);
+            const auto& ctrl=arrow.mModelInfo.mBtkAnm.mFrameCtrl;
+            CHECK(ctrl.mRate==rate && ctrl.mFrame==expected);
+        }
+    }
     // Bosses, separate parts, ground and player weapons. Test the actual
     // table and both dispatches. Actor fixtures separately have to prove
     // that execution reaches motion, registration and the receiving side.
@@ -128,7 +197,12 @@ static void profiles() {
     CHECK(!fpcEx_Execute(&wind));
     sample(1,0);
     CHECK(fpcEx_Execute(&wind) && wind.dt==1);
-    for (int id : {0x13,0x26,0x27,0xa5,0x1dc,0xa8,0xbc,0xbd,0xbe,0xd7,0x16f,0x14e,0x5b,0x5c,0x5d,
+    base_process_class arrow{0x16,123};
+    sample(0,0);
+    CHECK(!wwhd_t60_proc_converted(0x16) && !fpcEx_Execute(&arrow));
+    sample(1,0);
+    CHECK(fpcEx_Execute(&arrow) && arrow.calls==1 && arrow.dt==1.f);
+    for (int id : {0x13,0x16,0x26,0x27,0xa5,0xab,0x1dc,0xa8,0xbc,0xbd,0xbe,0xd7,0x16f,0x14e,0x5b,0x5c,0x5d,
                    0x10b,0x110,0x1b,0x1c,0x1d,0x1e,0x1d5,0x59,0x66,0x87,0xef,0x1ab}) {
         base_process_class p{id,123};
         for (int i=0; i<2; ++i) {

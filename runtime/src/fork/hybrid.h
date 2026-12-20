@@ -18,11 +18,29 @@ inline int forced() {
 inline std::atomic<int> choice{-120};
 inline std::atomic<int> current{0};
 inline std::atomic<unsigned> generation{0};
-// Sample identity supplied by the controller gate before the game step.
-// Repeated reads (VPAD/KPAD) and display passes cannot spend input twice.
+// A cap-only change invalidates queued work, but the current controller
+// read still belongs to the closing step. A restore or mode switch ends it.
+inline std::atomic<unsigned> inputSession{0};
+// The controller gate runs BEFORE pass_begin. Publish the duration with
+// the tick, since the previous pass can still have a different step count.
+constexpr uint64_t inputTag = uint64_t(1) << 63;
 inline std::atomic<uint64_t> inputTick{0};
+inline void beginInput(uint64_t tick, bool half) {
+    inputTick.store(tick | (half ? inputTag : 0), std::memory_order_relaxed);
+}
+struct InputSample {
+    uint64_t key;
+    bool half;
+};
+inline InputSample inputSample(uint64_t original) {
+    if (current.load(std::memory_order_relaxed) <= 0) return {original, false};
+    const auto value = inputTick.load(std::memory_order_relaxed);
+    // Keep the Hybrid key space separate from original logic ticks and
+    // consecutive across transitions between single steps and pairs.
+    return {value | inputTag, (value & inputTag) != 0};
+}
 inline uint64_t sampleKey(uint64_t original) {
-    return current.load(std::memory_order_relaxed) > 0 ? (uint64_t(1) << 63) | inputTick.load(std::memory_order_relaxed) : original;
+    return inputSample(original).key;
 }
 inline bool gamePass = true; // game thread only
 inline bool active() { return current.load(std::memory_order_relaxed) > 0; }
@@ -38,7 +56,9 @@ inline void request(bool on, int hz = 120) {
 inline void disable() { request(false, fps()); }
 inline bool latch() {
     const int next = std::max(0, target());
-    if (current.exchange(next, std::memory_order_relaxed) == next) return false;
+    const int old = current.exchange(next, std::memory_order_relaxed);
+    if (old == next) return false;
+    if (!old || !next) inputSession.fetch_add(1, std::memory_order_relaxed);
     generation.fetch_add(1, std::memory_order_relaxed);
     return true;
 }

@@ -269,40 +269,243 @@ static auto* owner=at<fopAc_ac_c>(0x50000);
 #define REG6_F(i) 0.f
 #define REG8_S(i) 0
 #define CrrPos(...) m_flags=0
-#define PSVECAdd(...) std::abort()
+#define PSVECAdd(a,b,c) (c)->set((a)->x+(b)->x,(a)->y+(b)->y,(a)->z+(b)->z)
 #define cM_rndFX(...) (++rng,0.f)
 #define cM_rndF(...) 0.f
 #define angXd(i) 0
 #define spdd(i) 0.f
-#define cM_atan2s(y,x) ((y)>0 ? 4096 : 0)
-#define cM_ssin(a) 0.f
-#define cMtx_XrotM(...)
-#define cLib_addCalcAngleS2(p,v,s,limit) *(p)=short(*(p)+((v)>0 ? t60::dt()*(limit) : 0))
+static constexpr float l_zero=0.f, l_epsilon=.000001f, l_atanScale=1024.f;
+#define cM_atan2s volleyAtan
+#include "angles.inc"
+static int turns;
+static void turn(be<s16>* p,int target,int scale,int limit) {
+    CHECK(t60::dt()==1.f);
+    ++turns;
+    *p=t60AngleS2Full(*p,target,scale,limit);
+}
+static constexpr double unit=3.14159265358979323846/32768.;
+static float yaw,pitch;
+static void rotate(cXyz* v,cXyz* out) {
+    float xz=v->z*std::cos(pitch);
+    out->set(xz*std::sin(yaw),-v->z*std::sin(pitch),xz*std::cos(yaw));
+}
+#define dComIfGp_get() ((void)0)
+#define cM_ssin(a) float(std::sin(short(a)*unit))
+#undef cMtx_YrotS
+#define cMtx_YrotS(m,a) yaw=float(short(a)*unit)
+#define cMtx_XrotM(m,a) pitch=float(short(a)*unit)
+#define cLib_addCalcAngleS2(p,v,s,limit) turn(p,v,s,limit)
 #undef MtxPosition
-#define MtxPosition(p,q) (q)->set(0,0,(i_this->shape_angle.y<0?-1:1)*float((p)->z))
+#define MtxPosition(p,q) rotate(p,q)
 #include "volley.inc"
-void run() {
+static fgmahou_class* orb(int state=1) {
+    static unsigned id=100;
     auto* a=at<fgmahou_class>(0x10000);
-    a->mState=1;
+    std::memset(static_cast<void*>(a),0,sizeof(*a));
+    a->mBsPcId=++id;
+    a->mState=state;
     a->speedF=40;
     a->speed.z=40;
-    a->mTargetPos.set(1000,0,1000);
-    for (int i=0;i<4;i++) {
-        phase(i%2);
-        if (i==2) a->mTgSph.mObjTg.mRPrm=1;
-        move(a);
-        CHECK(sets==2*(i+1));
-        CHECK(a->mAtSph.mSph.mCenter.z==a->current.pos.z);
-        CHECK(a->mTgSph.mSph.mCenter.z==a->current.pos.z);
-        CHECK(a->current.pos.z==(i<2?(i+1)*20:(3-i)*20));
-        CHECK(rng==(i==3));
-        if (i<2) CHECK(a->home.angle.y==(i+1)*640);
-        else CHECK(a->mState==6 && a->speed.z==-40);
+    a->mTargetPos.set(480,100,640);
+    a->home.angle.y=6000;
+    a->mWeaveAngleY=16384-0xdac;
+    a->mWeaveAngleX=-16384-0xce4;
+    sets=rng=turns=0;
+    return a;
+}
+static void execute(fgmahou_class* a,bool close) {
+    phase(close);
+    const int before=sets;
+    CHECK(daFgmahou_Execute(a) && t60::dt()==.5f);
+    CHECK(sets==before+(!a->mDeleteTimer && !a->mTimers[1] ? 2 : 0));
+    if (sets!=before) {
+        phantom60::Point pos;
+        pos.read(a->current.pos);
+        CHECK(pos.same(a->mAtSph.mSph.mCenter) && pos.same(a->mTgSph.mSph.mCenter));
     }
-    a->mAtSph.mObjAt.mRPrm=1;
-    phase(false);
-    move(a);
-    CHECK(sets==8 && a->mDeleteTimer==50);
+}
+static void steering() {
+    // Ratios 3/4 and 1/8 are exact table indices. Neither turn is capped.
+    const int dy=(int(std::lround(std::atan(.75)/unit))-6000)/2;
+    const int dx=-int(std::lround(std::atan(.125)/unit))/2;
+    const double range=std::sqrt(650000.);
+    double maxError=0;
+    for (int state : {1,6}) for (bool late : {false,true}) for (int delay : {1,2}) {
+        auto* a=orb(state);
+        a->mTimers[0]=delay;
+        // Return commands start on the phase after reflection. Incoming
+        // flight uses scene intervals, including a synthetic early timer.
+        const bool reverse=state==6 && !late;
+        phase(late);
+        phantom60::started(a->mTimers[0],a->mBsPcId);
+        for (int half=1;half<=2;++half) {
+            if (half==2) { wwhd_t60_step_counter+=2; wwhd_fork_hit_stop_steps+=2; }
+            execute(a,(half==2)!=reverse);
+            const bool due=delay==1;
+            CHECK(a->mTimers[0]==delay-((!late && !reverse) || half==2));
+            CHECK(a->mAge==(reverse || half==2) && a->mState==state && !rng);
+            CHECK(a->home.angle.y==6000+(due?dy*half/2:0));
+            CHECK(a->home.angle.x==(due?dx*half/2:0) && turns==2*due);
+            const double y=(6000+(due?dy:0)+int(3*range))*unit;
+            const double x=((due?dx:0)-int(2.25*range))*unit;
+            const double t=.5*half;
+            // Velocity-first integral. Maximum measured error 1.896e-6
+            // with float trig and multiplies. Allow one float spacing at 40.
+            auto axis=[&](double initial,double end,float v,float p) {
+                double dv=std::abs(v-(initial+t*(end-initial)));
+                double dp=std::abs(p-(initial*t+.5*t*(t+1)*(end-initial)));
+                if (dv>maxError) maxError=dv;
+                if (dp>maxError) maxError=dp;
+                CHECK(dv<=0x1p-18 && dp<=0x1p-18);
+            };
+            axis(0,40*std::sin(y)*std::cos(x),a->speed.x,a->current.pos.x);
+            axis(0,-40*std::sin(x),a->speed.y,a->current.pos.y);
+            axis(40,40*std::cos(y)*std::cos(x),a->speed.z,a->current.pos.z);
+        }
+    }
+    std::printf("Volley maximum position or speed error %.9g\n",maxError);
+}
+// Start at a real reflection. Both runs reach the same weave phase at
+// contact. The distant target keeps both axes at the native turn cap and
+// the weave at its range cap, independent of the randomized target height.
+static void returnFlight() {
+    double worst=0;
+    for (bool late : {true,false}) {
+        auto* a=orb(2);
+        owner->eyePos.set(4000,4000,0);
+        a->mWeaveAngleY=late ? -0xdac : -0xdac/2;
+        a->mWeaveAngleX=late ? -0xce4 : -0xce4/2;
+        if (late) execute(a,false);
+        double p[]={a->current.pos.x,a->current.pos.y,a->current.pos.z};
+        a->mTgSph.mObjTg.mRPrm=1;
+        execute(a,late);
+        CHECK(a->mState==6 && a->mTimers[0]==5 && rng==late);
+        CHECK(!a->mWeaveAngleY && !a->mWeaveAngleX);
+        constexpr int reversed=6000-32768;
+        double v[]={40*std::sin(reversed*unit),0,40*std::cos(reversed*unit)};
+        for (int i=0;i<3;++i) p[i]+=.5*v[i];
+        CHECK(std::abs(a->current.pos.x-p[0])<=0x1p-18 && a->current.pos.y==p[1] &&
+              std::abs(a->current.pos.z-p[2])<=0x1p-18);
+        for (int tick=1;tick<=7;++tick) {
+            const int turn=tick>=5 ? -0x500 : 0;
+            const int start=(tick>5 ? tick-5 : 0)*turn;
+            const double y=(reversed+start+turn+int(8000*std::sin(tick*0xdac*unit)))*unit;
+            const double x=(start+turn+int(6000*std::sin(tick*0xce4*unit)))*unit;
+            const double end[]={40*std::sin(y)*std::cos(x),-40*std::sin(x),40*std::cos(y)*std::cos(x)};
+            for (int half=1;half<=2;++half) {
+                if (tick==5 && half==2) { wwhd_t60_step_counter+=2; wwhd_fork_hit_stop_steps+=2; }
+                execute(a,half==2 ? late : !late);
+                CHECK(a->mState==6 && rng==1 && a->mTargetPos.y==3950);
+                CHECK(a->mTimers[0]==(tick<=5 ? 6-tick-half/2 : 0));
+                CHECK(a->home.angle.y==reversed+start+turn*half/2);
+                CHECK(a->home.angle.x==start+turn*half/2);
+                const double t=.5*half;
+                const double pos[]={a->current.pos.x,a->current.pos.y,a->current.pos.z};
+                const double vel[]={a->speed.x,a->speed.y,a->speed.z};
+                for (int axis=0;axis<3;++axis) {
+                    const double dv=end[axis]-v[axis];
+                    const double dp=std::abs(pos[axis]-(p[axis]+t*v[axis]+.5*t*(t+1)*dv));
+                    const double ds=std::abs(vel[axis]-(v[axis]+t*dv));
+                    if (dp>worst) worst=dp;
+                    if (ds>worst) worst=ds;
+                    // One float spacing at 256 position units. Allow
+                    // two at speed 40 for the float matrix products.
+                    if (dp>0x1p-15 || ds>0x1p-17)
+                        std::fprintf(stderr,"return late=%d tick=%d half=%d axis=%d dp=%g dv=%g\n",late,tick,half,axis,dp,ds);
+                    CHECK(dp<=0x1p-15 && ds<=0x1p-17);
+                }
+            }
+            for (int i=0;i<3;++i) { v[i]=end[i]; p[i]+=end[i]; }
+        }
+    }
+    std::printf("Return flight maximum position or speed error %.9g\n",worst);
+}
+static void boundaries() {
+    // A cancelled opening reflection cannot spend its deferred random
+    // draw on a replacement or after a discontinuity. A normal close
+    // consumes it exactly once before measuring the next interval.
+    for (int cancel : {0,1,2,3}) {
+        auto* a=orb(2);
+        owner->eyePos.set(1600,200,500);
+        a->mTgSph.mObjTg.mRPrm=1;
+        execute(a,false);
+        CHECK(!rng && a->mState==6 && a->mTargetPos.y==200);
+        if (cancel==1) ++a->mBsPcId;
+        if (cancel==2) wwhd_t60_step_counter+=2;
+        if (cancel==3) a->mState=7;
+        execute(a,true);
+        CHECK(rng==!cancel && a->mTargetPos.y==(cancel ? 200 : 150));
+        execute(a,false);
+        execute(a,true);
+        CHECK(rng==!cancel);
+    }
+    for (int distance : {499,500,501}) {
+        auto* a=orb();
+        a->mTimers[0]=a->mTimers[1]=1;
+        a->mTargetPos.set(0,0,distance);
+        execute(a,false);
+        CHECK(!sets && a->mState==1 && a->home.angle.y==(distance>500?5360:6000));
+        execute(a,true);
+        CHECK(sets==2 && a->mState==(distance>500?1:2));
+        CHECK(a->home.angle.y==(distance>500?4720:6000));
+    }
+    for (int cancel : {0,1,2}) {
+        auto* a=orb();
+        a->mTimers[0]=1;
+        execute(a,false);
+        CHECK(turns==2);
+        if (cancel==0) ++a->mBsPcId;
+        if (cancel==1) wwhd_t60_step_counter+=2;
+        if (cancel==2) a->mState=6;
+        a->home.angle.y=300;
+        a->mTargetPos.copy(a->current.pos);
+        execute(a,true);
+        CHECK(a->home.angle.y==300 && turns==2 && a->mState==(cancel==2?7:2));
+    }
+    // A closing timer predicts a turn only. A target flag read before
+    // expiry cannot cause a return, and a fresh one at close can.
+    auto* a=orb();
+    a->mTimers[0]=1;
+    a->mTgSph.mObjTg.mRPrm=1;
+    execute(a,false);
+    CHECK(a->mState==1 && turns==2 && !rng);
+    a->mTgSph.mObjTg.mRPrm=1;
+    execute(a,true);
+    CHECK(a->mState==6 && a->mTimers[0]==5 && rng==1 && turns==2);
+
+    mode=0;
+    for (unsigned steps : {1u,2u}) {
+        a=orb();
+        a->mTimers[0]=1;
+        wwhd_t60_steps=steps;
+        wwhd_t60_dt=1.f/steps;
+        phase(true);
+        CHECK(daFgmahou_Execute(a) && turns==2 && a->mAge==1 && a->mTimers[0]==0);
+        CHECK(a->current.pos.z==a->speed.z && sets==2 && wwhd_t60_dt==1.f/steps);
+    }
+    mode=1;
+}
+void run() {
+    steering();
+    returnFlight();
+    boundaries();
+    for (bool late : {false,true}) {
+        auto* a=orb();
+        owner->eyePos.set(-1200,100,0);
+        if (late) execute(a,false);
+        a->mTgSph.mObjTg.mRPrm=1;
+        execute(a,late);
+        CHECK(a->mState==6 && a->speed.z<0 && a->mTimers[0]==5 && rng==late);
+        for (int i=1;i<=10;++i) {
+            execute(a,late!=bool(i%2));
+            CHECK(a->mState==6 && a->mTimers[0]==5-i/2 && rng==1);
+            CHECK(a->mTargetPos.y==50 && turns==2+2*(i>=9));
+        }
+        a->mAtSph.mObjAt.mRPrm=1;
+        execute(a,!late);
+        CHECK(a->mDeleteTimer==50);
+    }
+    auto* a=orb();
     fgmahou_t60::Arc arc{};
     for (int interrupt : {0,1,2}) {
         phase(false);
@@ -310,12 +513,12 @@ void run() {
         a->speed.set(-40,0,0);
         arc.velocity.read(a->speed);
         a->speed.set(0,40,0);
-        fgmahou_t60::advance(a,arc,false,false);
+        fgmahou_t60::advance(a,arc,false,false,true);
         CHECK(a->current.pos.x==15 && a->current.pos.y==25 && a->speed.y==20);
         phase(true);
         if (interrupt==1) a->current.pos.y=40;
         a->speed.set(0,40,0);
-        fgmahou_t60::advance(a,arc,true,interrupt==2);
+        fgmahou_t60::advance(a,arc,true,interrupt==2,false);
         CHECK(a->current.pos.x==(interrupt?15:20));
         CHECK(a->current.pos.y==(interrupt==1?60:interrupt==2?45:50));
     }
@@ -326,6 +529,10 @@ extern "C" __declspec(dllimport) unsigned __stdcall SetErrorMode(unsigned);
 int main() {
     SetErrorMode(3);
     CHECK(VirtualAlloc(PPC_MEM_BASE,0x80000,0x3000,4)==PPC_MEM_BASE);
+#ifdef TEST_SHOT
+    // Legacy whole-frame bookkeeping uses the guest frame counter.
+    CHECK(VirtualAlloc(PPC_MEM_BASE+0x101f0000,0x20000,0x3000,4)==PPC_MEM_BASE+0x101f0000);
+#endif
     Cpu cpu{}; gabi::cpu=&cpu; cpu.r[1]=0x80000;
     run();
 }

@@ -1,4 +1,4 @@
 [submodule "decomp"]
 	path = decomp
-	# FORK: the fork's decompilation (its fork/* branches hold the fork's decomp changes); upstream: ZeldaWWHDDecomp/wwhd
+	# FORK: pin automata-rtx/wwhd (main milestones, fork/pre-release development).
 	url = https://github.com/automata-rtx/wwhd.git

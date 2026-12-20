@@ -26,8 +26,28 @@ try {
     $down=Export-TowerCode bdk_act 'void t_down(' '    switch (i_this->mState)'
     $down.Substring($down.IndexOf('{')+1) | Set-Content "$out/down.inc"
     Export-TowerCode bomb_t60.h 'struct Throw :' '/* an earlier step' | Set-Content "$out/throw.inc"
-    Export-TowerCode bomb '  if (bomb_t60::incoming(this))' '  const bool second=bomb_t60' | Set-Content "$out/incoming.inc"
+    Export-TowerCode bomb '  // FORK: no travel in the creation turn' '  const bool second=bomb_t60' | Set-Content "$out/incoming.inc"
     Export-TowerCode bomb 'u32 daBomb_c::procWait()' | Set-Content "$out/wait.inc"
+    # Retain the actual movement, hit gates, timer, registration and deletion order.
+    # Replace guest member dispatch and skip renderer, audio and wind vector construction.
+    @(
+        Export-TowerCode bomb 'static const u32 l_attrState[]' 'static u32 play_bomb()'
+        'bool chk_attrState(const daBomb_c* b,u32 flag){return l_attrState[b->state()] & flag;}'
+        Export-TowerCode bomb 'bool daBomb_c::checkExplodeTimer()'
+        Export-TowerCode bomb 'bool daBomb_c::checkExplode()'
+        Export-TowerCode bomb 'bool daBomb_c::checkExplodeCc_cannon()'
+        Export-TowerCode bomb 'bool daBomb_c::checkExplodeBg_cannon()'
+        Export-TowerCode bomb 'void daBomb_c::makeWaterEffect()'
+        Export-TowerCode bomb 'void daBomb_c::set_wind_vec()' '  gabi::Local<cXyz> recoil;'
+        '  mWindVec = injectedWind; }'
+        'bool daBomb_c::procExplode_init(){mFunc.f=bomb_t60::kProcExplode;'
+        Export-TowerCode bomb '  mSph.mObjAt.mSPrm = (u32)mSph.mObjAt.mSPrm | 1;' '  s32 reverb = bomb_dComIfGp_getReverb'
+        '  mRestTime=0; mExplodeCcTimer=2; return true; }'
+        'void daBomb_c::nextBlast(){u32 p;'
+        Export-TowerCode bomb '  if (mExplodeCcTimer) {' ' else if (mExplodeLightStep'
+        '}'
+        (Export-TowerCode bomb 'BOOL daBomb_c::execute()').Replace('(this->*mFunc)();','dispatch();')
+    ) | Set-Content "$out/cannon.inc"
     Export-TowerCode bomb 'void daBomb_c::bound(' | Set-Content "$out/bound.inc"
     Export-TowerCode bst_move 'static bool bstCatchBomb(' | Set-Content "$out/catch.inc"
     Export-TowerCode bdk_exe 'struct BdkCrest :' 'static BdkCrest bdkCrest' | Set-Content "$out/crest.inc"
@@ -44,8 +64,14 @@ try {
     Set-Content "$out/true60.h" ''
     & $Compiler -static -std=c++20 -ffp-contract=off -Wall -Werror -DGABI_T60=1 -DGABI_GAME_BUILD=1 "-I$out" "-I$root/include" tests/hybrid_tower_actors.cpp -o "$out/check.exe"
     if ($LASTEXITCODE) {throw 'Tower fixture compilation failed'}
-    & "./$out/check.exe"
+    $results = & "./$out/check.exe"
+    $results
     if ($LASTEXITCODE) {throw 'Tower fixture failed'}
+    foreach ($group in 'cannon-wind','cannon-flight','cannon-impact') {
+        if (@($results -cmatch "^HYBRID_CHECK $group PASS checks=[1-9][0-9]* failures=0$").Count -ne 1) {
+            throw "Missing or duplicate player cannon result for $group"
+        }
+    }
     if ($FixtureOnly) {return}
     $flags=@('-std=c++20','-DGABI_GAME_BUILD=1','-DGABI_T60=1','-ffp-contract=off',
              '-isystem','decomp/wwhd_src/include','-isystem','decomp/tools/verify/include','-isystem','runtime/include')

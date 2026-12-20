@@ -80,7 +80,7 @@ the same position before changing collision tolerances or action timing.
 | Baton and bottles | Keep a judged note visible to the metronome through frame end. Respect the next update for song completion and the bottle animation before fairy release. | `d_a_player_main_04.cpp`, `_06.cpp`, `_07.cpp` |
 | Late presses | Carry a late edge to the next UI read, then remove the carried bits before actor input. Advance position history through single-step frames. | `sead/InputState_t60.h`, `sead/InputState.cpp`, `f_pc/f_pc_executor.cpp` |
 | Contact | Submit the flying hook tip's sweep after the wall check. Only frame-end rider contact starts a stair collapse. | `d_a_hookshot.cpp`, `d_a_obj_stair.cpp` |
-| Thrown items and sails | Interpolate flight and bounce even when the carry flag remains set. Blend cloth positions and normals between frame ends. | `d_a_boko.cpp`, `d_a_sail_t60.h` |
+| Thrown items and pirate ship sails | Interpolate flight and bounce even when the carry flag remains set. Blend pirate sail positions and normals between frame ends. | `d_a_boko.cpp`, `d_a_sail_t60.h` |
 
 ## Regression checks
 
@@ -106,4 +106,4 @@ For isolation set one environment variable to `0` before startup.
   `WWHD_FORK_CAM_FLOOR`, `WWHD_FORK_LINK_POSE`, `WWHD_FORK_LINK_ROOT`
 - Player actions — `WWHD_FORK_LIFTOFF_JUMP`, `WWHD_FORK_HOP_ARC`,
   `WWHD_FORK_WALL_CLIMB`, `WWHD_FORK_TACT_NOTE`
-- Sail cloth — `WWHD_FORK_SAIL_FRAMEEND`
+- Pirate ship cloth — `WWHD_FORK_SAIL_FRAMEEND`. The [King of Red Lions](hfr-sky-sea.md#king-of-red-lions-sail) has a separate sail.

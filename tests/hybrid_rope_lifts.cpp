@@ -39,7 +39,7 @@ struct dBgW {
     int moves=0;
 };
 float dt=.5f;
-u32 mode=1,stamp=50,passengers=0,mark=0;
+u32 mode=1,stamp=50,passengers=0;
 bool tick=false;
 int swaps=0;
 u32 t60_step_counter(){return stamp;}
@@ -53,9 +53,9 @@ bool first_step(){return !tick;}
 void t60py_swap_begin(){++swaps;}
 void t60py_swap_end(){--swaps;}
 std::unordered_map<u32,u32> latches;
-void wwhd_t60_latch_set(u32 k,u32 id){latches[k]=mark=id;}
+void wwhd_t60_latch_set(u32 k,u32 id){latches[k]=id;}
 int wwhd_t60_latch_pending(u32,u32);
-namespace t60wc { u32 keyWhole(u32 a){return a;} }
+namespace t60wc { u32 keyWhole(u32 a){return a|1u;} }
 namespace t60objw {
 template<class T> struct Logic { static constexpr int kOps=0; };
 bool cbSkip(){return dt!=1 && !tick;}
@@ -65,7 +65,10 @@ namespace t60w {
 template<class T> struct Guard {
     float prev=dt;
     bool skip=dt!=1 && !tick,model=false;
-    Guard(T* a,int){if(dt!=1)mark=a->mBsPcId;dt=1;}
+    Guard(T* a,int){
+        if(dt!=1)wwhd_t60_latch_set(t60wc::keyWhole(u32(uintptr_t(a))),a->mBsPcId);
+        dt=1;
+    }
     ~Guard(){dt=prev;}
 };
 }
@@ -224,12 +227,20 @@ float xd[3]{0,-117,117},zd[3]{-134,70,70};
 cXyz* wind_vec;
 int wy,wp;
 int mflftWindPower(){return 0;}
-struct dBgS_GndChk{cXyz m_pos;};
-void yogan_ct(void*){}
+struct dBgS_GndChk{cXyz m_pos;bool lava=false;};
+void yogan_ct(dBgS_GndChk* g){g->lava=true;}
 void dBgS_GndChk_dt(void*){}
 void fcopy(float* d,float* a){*d=*a;}
 int dComIfG_Bgsp(){return 0;}
-float cBgS_GroundCross(int,void*){return 10;}
+float lavaY=10;
+int lavaQueries=0;
+cXyz lavaOrigin;
+float cBgS_GroundCross(int,dBgS_GndChk* g){
+    CHECK(g->lava);
+    ++lavaQueries;
+    lavaOrigin=g->m_pos;
+    return lavaY;
+}
 int fopAcM_GetRoomNo(void*){return 0;}
 int events=0,shocks=0,splashes=0,ropes=0;
 struct RopeSave {
@@ -251,7 +262,8 @@ void dSv_event_setEventReg(int,int key,int value){
     ropeSave.wrongKey |= key!=0xA507;
     if(key==0xA507)ropeSave.value=value;
 }
-void dComIfGs_onSwitch(int,int){++events;}
+int lastSwitch;
+void dComIfGs_onSwitch(int sw,int){lastSwitch=sw;++events;}
 namespace dPa_name{constexpr int ID_AK_SN_MAGMALIFTSPLASH00=1,ID_AK_JN_OK=2,ID_AK_JN_ELEMENTKIKUZU00=3;}
 constexpr int JA_SE_OBJ_BAL_LIFT_LANDING=1;
 int chips=0;
@@ -751,6 +763,52 @@ void damage(bool middle){
     for(int j=0;j<3;++j){sample(false,2,2);sample(true,2,2);}
     CHECK(a.mMode==1 && events==startEvents+2 && strikes==previous);
 }
+// Link queries lava separately from his supporting polygon. Model the
+// horizontal magma plane and feed the carried foot to his real decision.
+namespace lavaProbe {
+using f64=double;
+constexpr int FALSE=0, LK_demoType=0;
+struct cBgS_PolyInfo {};
+struct Query:cBgS_PolyInfo { cXyz m_pos; };
+struct Checks { Query mLavaGndChk; } checks;
+Checks& linkMotionQueries(u32){return checks;}
+Query& linkMotionGroundCheck(Query& q){return q;}
+bool LK_callB(u32){return false;} // main room, outside the boss arena
+namespace LinkActionApi {
+double groundCross(int,Query& q){
+    CHECK(q.m_pos.x==1150 && q.m_pos.z==-750);
+    return q.m_pos.y>=lavaY ? lavaY : -1.e9;
+}
+}
+namespace LinkMotionApi {int getAttributeCode(int,u32){return 6;}}
+struct daPy_lk_c {
+    Place current;
+    Query mLavaGndChk;
+    float m35D4;
+    struct {float m_ground_h;} mAcch;
+    int damage=0;
+    BOOL checkLavaFace(cXyz*,int);
+    int procLavaDamage_init(){CHECK(false);return 0;}
+    int dProcLavaDamage_init(){return ++damage;}
+    void startRestartRoom(int,int,float,int){CHECK(false);}
+};
+#include "lava.inc"
+void check(float before,float foot,float floor){
+    daPy_lk_c a{};
+    cXyz old{1150,before,-750};
+    a.current.pos={1150,foot,-750};
+    a.mAcch.m_ground_h=floor;
+    hybridCheck("rope-damage",!a.checkLavaFace(&old,0) && !a.damage,
+                "supported old=%g foot=%g floor=%g",before,foot,floor);
+    // Lose support and cross the same plane. Equality alone is harmless.
+    a.mAcch.m_ground_h=-1.e9f;
+    a.current.pos.y=lavaY;
+    CHECK(!a.checkLavaFace(&old,0) && !a.damage);
+    a.current.pos.y=lavaY-1;
+    hybridCheck("rope-damage",a.checkLavaFace(&old,0) && a.damage==1 && a.current.pos.y==lavaY,
+                "unsupported old=%g floor=%g",before,floor);
+}
+}
 namespace geyser {
 using FlamePlatformView=mflft_class;
 enum { MODE_WAIT,MODE_WAIT2,MODE_L_BEFORE,MODE_L_U,MODE_U,MODE_U_L,fpcNm_MFLFT_e=0x5b };
@@ -789,11 +847,12 @@ void Flame_search(int(*cb)(fopAc_ac_c*,Act_c*),Act_c* f){if(deck)cb(deck,f);}
 void Flame_setMtx(Act_c*){}
 void Flame_modeProc(Act_c* a){
     ++a->clocks;
-    a->mTimer-=1;
+    a->mTimer-=l_attr.mType[a->mType].mTimerStep;
     if(a->mModeProc==MODE_L_BEFORE)a->mode_l_before();
     else if(a->mModeProc==MODE_L_U){
         a->mode_l_u();
-        a->eyePos.y=a->current.pos.y+a->mHeight*1500.f*l_attr.mType[1].mVerticalScale;
+        a->eyePos=a->current.pos;
+        a->eyePos.y+=a->mHeight*1500.f*l_attr.mType[a->mType].mVerticalScale*a->mHeightRatio;
     }else if(a->mModeProc==MODE_U)a->mode_u();
 }
 struct {u32 mLift=1;} vt;
@@ -822,6 +881,96 @@ template<class T>T call(unsigned f,unsigned filter,u32* id){
 void call_ptr(unsigned,fopAc_ac_c* a,cXyz* p){static_cast<mflft_class*>(a)->setLiftUp(p);}
 }
 #include "flame.inc"
+// M_NewD2 Room 2. Sample the last registered rope on either phase.
+// Start the type-1 rise on the break itself or just after lava contact.
+void room2(bool flameFirst,bool midpointHit,bool onBreak){
+    static u32 process=9000;
+    mflft_class a{}; dBgW bg{}; bg.base=&a.mBgMtx; a.pm_bgw=&bg;
+    a.mBsPcId=++process;a.mSwitchNo=0x0a;a.mRopeCut[0]=a.mRopeCut[1]=1;
+    a.current.pos=a.home.pos={1150,4200,-750};
+    Act_c f{};f.mProcName=0x10b;f.mBsPcId=++process;
+    f.current.pos=f.eyePos={1150,-800,-750};
+    f.mModeProc=onBreak?MODE_L_BEFORE:MODE_WAIT;
+    f.mTimer=onBreak?2:100;
+    active=&f;deck=&a;lavaY=-800;lastSwitch=-1;
+    const int queries=lavaQueries,breaks=ropeSave.breaks,splash=splashes,shock=shocks;
+    const int priorEvents=events;
+    // A Link executing after the lift requests a hold on a whole-frame
+    // floor at close. Feed the resulting passenger state into the next pair.
+    const u32 key=t60wc::keyWhole(::gabi::ea(&a));
+    float foot=4200;
+    using Motion=fork60::passengers::Motion;
+    Motion::Sample ride{};
+    for(int half=-2;half<=(onBreak?2:98);++half){
+        phase(half%2==0);
+        // Supply the scheduled warning. Its 23 countdowns use mode_l_before.
+        if(!onBreak && half==47){f.mModeProc=MODE_L_BEFORE;f.mTimer=23;}
+        if(flameFirst)Flame_Method_Execute(&f);
+        fire::daMflft_Execute(&a);
+        if(!flameFirst)Flame_Method_Execute(&f);
+        auto& rope=a.mCyls[2];
+        if(half==(midpointHit?-1:-2)){
+            CHECK(rope.submitted==stamp);
+            rope.hit=true;ropePower=2;
+        }
+        if(half<0)continue;
+        CHECK(f.clocks==2+half/2 && f.switches==f.clocks);
+        if(tick){
+            passengers=wwhd_t60_latch_pending(key,a.mBsPcId)?fork60::passengers::PlayerHeld:0;
+            hybridCheck("rope-support",!passengers,"whole-frame hold after release at half=%d",half);
+        }
+        CHECK(a.mMode==1 && rope.submitted!=stamp && lavaQueries==queries+1);
+        CHECK(lavaOrigin.x==1150 && lavaOrigin.y==5200 && lavaOrigin.z==-750);
+        CHECK(a.mFallGroundY==-800 && lastSwitch==10 && ropeSave.breaks==breaks+1 && events==priorEvents+2);
+        const float y=bg.mesh.m[1][3];
+        CHECK(y==model.pose.m[1][3] && y>=lavaY+80);
+        CHECK(bg.mesh.m[0][3]==1150 && bg.mesh.m[2][3]==-750);
+        // Controlled centre contact. Typical maps local (0,0,0) to the
+        // deck origin even as the support changes its vertical scale.
+        const float previousFoot=foot;
+        if(half){
+            struct Mesh {Mtx34 mCurMtx,mOldMtx;s16 m_diff_shape_angle_y;} mesh{bg.mesh,bg.old,0};
+            Motion::correct(ride,&mesh,[&]{
+                foot=mesh.mCurMtx.m[1][3]+(foot-mesh.mOldMtx.m[1][3])
+                    /mesh.mOldMtx.m[1][1]*mesh.mCurMtx.m[1][1];
+            });
+            hybridCheck("rope-support",foot==y && foot>lavaY,"foot=%g deck=%g half=%d",foot,y,half);
+        }
+        lavaProbe::check(previousFoot,foot,y);
+        std::memcpy(ride.matrix,bg.mesh.m,sizeof ride.matrix);
+        player.old.pos=player.current.pos={1150,foot,-750};
+        fire::ride_call_back(&bg,&a,&player);
+        if(onBreak){
+            // A flame before the break sees the 200-unit hanging gate.
+            // A later flame sees the released deck and spends its zero-cap
+            // command here, leaving 50 units of travel for the next tick.
+            const float want=4200-(flameFirst?0:25*half);
+            const int commands=(!flameFirst)+(half==2);
+            const int timer=half==2?4:flameFirst?0:5;
+            hybridCheck("rope-release",y==want && a.mLiftUpTimer==timer &&
+                        a.mLiftUpRate==commands*.05f && shocks==shock+(commands!=0),
+                        "flameFirst=%d midpointHit=%d half=%d y=%g expected=%g timer=%d rate=%g shocks=%d",
+                        flameFirst,midpointHit,half,y,want,a.mLiftUpTimer,a.mLiftUpRate,shocks-shock);
+        }else{
+            // Move, then subtract 5. The first floor crossing is between
+            // t=44.5 and 45. At t=46 the blast starts with zero chase cap.
+            const double t=half*.5;
+            const double fall=std::max(-720.,4200-2.5*t*(t-1));
+            const int rise=std::max(0,half-92);
+            const int n=rise/2;
+            const double want=fall+25*(n+1)*(n+rise%2);
+            const int impacts=half>=90,starts=half>=92;
+            const double speed=rise>0?-5:impacts?0:-5*t; // floor clears gravity even on zero-cap support
+            CHECK(bg.mesh.m[1][1]==(half>=91?5:1) && a.mLiftUpTimer==4*starts);
+            CHECK(f.mModeProc==(starts?MODE_L_U:half>=47?MODE_L_BEFORE:MODE_WAIT));
+            hybridCheck("rope-lava",y==want && splashes==splash+impacts &&
+                        shocks==shock+impacts+starts && (!tick || a.speed.y==speed),
+                        "flameFirst=%d midpointHit=%d t=%g y=%g expected=%g speed=%g",
+                        flameFirst,midpointHit,t,y,want,a.speed.y);
+        }
+    }
+    active=nullptr;deck=nullptr;lavaY=10;passengers=0;
+}
 void run(bool earlier){
     mflft_class a{}; dBgW b{}; b.base=&a.mBgMtx; a.pm_bgw=&b;
     a.mBsPcId=900+earlier;a.mMode=1;a.mFallGroundY=10;
@@ -1073,11 +1222,89 @@ void run(){
 }
 #include "hybrid_rope_hint.h"
 
+// A Link instance can inherit shared gust model data from another instance.
+// Execute the actual visibility/draw block and HD skeletal binding with a
+// controller probe. Never dereference the old calculator during rebinding.
+namespace gust_draw {
+struct Controller { float frame=-1; };
+struct Backend { Controller* mController; bool methods=true; };
+struct Joint { Backend* mBck; };
+struct HdAnmModel { Joint* mJointBinding; };
+struct J3DModel {
+    HdAnmModel data;
+    HdAnmModel* getModelData(){return &data;}
+    J3DModel* get(){return this;}
+};
+struct HdBckAnm {
+    Backend mBackend;
+    float frame=0;
+    void entry(HdAnmModel*,float);
+    void entry(HdAnmModel* data){entry(data,frame);}
+};
+void calculateController(Controller* c,float frame){c->frame=frame;}
+#include "gust_bind.inc"
+struct mDoExt_brkAnm { struct { float mFrame=10, mEnd=10; } mFrameCtrl; };
+struct PlayerModelState {
+    J3DModel mpYuchw00Model;
+    HdBckAnm mYuchw00Bck;
+    mDoExt_brkAnm mYuchw00Brk{};
+};
+struct daPy_lk_c {
+    PlayerModelState models;
+    PlayerModelState* mD90=&models;
+    int draws=0;
+    BOOL checkHDAnmNotEnd();
+    void updateDLSetLight(J3DModel* m,int){
+        auto* calc=m->data.mJointBinding->mBck;
+        CHECK(calc && calc->methods && calc==&models.mYuchw00Bck.mBackend);
+        CHECK(calc->mController->frame==models.mYuchw00Bck.frame);
+        ++draws;
+    }
+    void draw(){
+        #include "gust_draw.inc"
+    }
+};
+#include "gust_visible.inc"
+void run(){
+    Controller old{},current{};
+    Backend previous{&old,false};
+    Joint root{&previous};
+    daPy_lk_c e{{J3DModel{HdAnmModel{&root}},HdBckAnm{Backend{&current}}}};
+    auto& bck=e.models.mYuchw00Bck;
+    auto& fade=e.models.mYuchw00Brk.mFrameCtrl;
+    e.draw();
+    CHECK(!e.draws && root.mBck==&previous && current.frame==-1);
+    fade.mFrame=0;
+    e.draw(); // launch on the held step, before any ordinary animation play
+    CHECK(bck.frame==0 && current.frame==0 && e.draws==1);
+    bck.frame=1;
+    bck.entry(e.models.mpYuchw00Model.getModelData());
+    e.draw();e.draw();
+    CHECK(bck.frame==1 && current.frame==1 && e.draws==3);
+    previous.methods=true;
+    root.mBck=&previous; // valid but belongs to a previous Link
+    bck.frame=3.5f;
+    e.draw();
+    CHECK(current.frame==3.5f && old.frame==-1 && e.draws==4);
+    root.mBck=nullptr;
+    fade.mFrame=9.5f;
+    e.draw();
+    CHECK(e.draws==5);
+    fade.mFrame=9.501f;e.draw();
+    CHECK(e.draws==5 && bck.frame==3.5f);
+}
+}
+
 int main(){
+    gust_draw::run();
     gust::run();gust::controls();
     geyser::run(false);geyser::run(true);geyser::cancellation();shocks=splashes=ropes=0;
     wood();flame();riders(false);riders(true);reuse();ice();admission();
     iceControls();damage(true);damage(false);
+    for(bool first:{false,true})for(bool mid:{false,true}){
+        geyser::room2(first,mid,true);
+        geyser::room2(first,mid,false);
+    }
     rope_hint::run();
     return hybridResults();
 }

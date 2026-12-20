@@ -69,8 +69,10 @@ SCHEDULE = [
     (None, "d/d_s_play_8.cpp", "dScnPly_Draw",
      r"simulate\s*=\s*fork60::step\(\)",
      r"if\s*\(simulate\)\s*\{\s*const u32 collision\s*=\s*gabi::ea\([^;]+;\s*\{\s*"
-     r"#if\s+defined\(GABI_GAME_BUILD\)\s*&&\s*GABI_T60\s+CollisionAudioScope\s+audio\{\};\s*#endif\s+"
+     r"#if\s+defined\(GABI_GAME_BUILD\)\s*&&\s*GABI_T60\s+CollisionAudioScope\s+audio\{\};\s*"
+     r"if\s*\(audio\.midpoint\s*&&\s*dScnPlyAPI_checkPoisonCollision\(\)\)\s*fork60::beam::receiver\(\);\s*#endif\s+"
      r"dScnPlyAPI_moveCollision\(collision\);\s*\}\s*dScnPlyAPI_clearBackgroundMoveFlags",
+     r"else\s+if\s*\(simulate\s*&&\s*fork60::enabled\(\)\s*&&\s*t60::steps\(\)\s*==\s*2\)\s*\{\s*wwhd_fork_poison\(",
      r"if\s*\(simulate\)\s*dScnPlyAPI_clearCollision",
      r"if\s*\(simulate\)\s*dScnPlyAPI_checkRoomDrawArea"),
 ]

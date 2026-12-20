@@ -10,6 +10,8 @@ try {
     $actor=Get-Content -Raw "$src/d/actor/d_a_dr.cpp"
     $boss=Get-Content -Raw "$src/d/actor/d_a_dr2.cpp"
     $interp=Get-Content -Raw runtime/src/interp.cpp
+    $executor=Get-Content -Raw "$src/f_pc/f_pc_executor.cpp"
+    $arrow=Get-Content -Raw "$src/d/d_wind_arrow.cpp"
     function Read-ValooFunction($source, $prefix) {
         $start=$source.IndexOf($prefix)
         if ($start -lt 0) { throw "Missing $prefix" }
@@ -17,6 +19,13 @@ try {
         if ($end -lt 0) { throw "Incomplete $prefix" }
         $source.Substring($start, $end+2-$start)
     }
+    @(
+        Read-ValooFunction $executor 'static inline bool forkHybridProfile('
+        Read-ValooFunction $executor 'int wwhd_t60_proc_converted('
+    ) | Set-Content "$out/converted.inc"
+    $start=$arrow.IndexOf('if (fork60::enabled())')
+    $end=$arrow.IndexOf('mModelInfo.mBtkAnm.entry(', $start)
+    $arrow.Substring($start,$end-$start) | Set-Content "$out/wind.inc"
     @(
         Read-ValooFunction $actor 'static BOOL daDr_Draw('
         Read-ValooFunction $actor 'static BOOL daDr_Execute('
@@ -48,13 +57,15 @@ sys.path.insert(0,str(Path("tools/decomp_build").resolve()))
 from gen import Glue
 out=Path(sys.argv[1]).resolve()
 glue=Glue(str(Path("decomp").resolve()),str(out),None,no_game=True)
+src,_,_=glue.transform("wwhd_src/d/d_wind_arrow.cpp")
+(out/"arrow.cpp").write_text(src, encoding="utf-8")
 for unit in ("dr","dr2"):
     src,_,_=glue.transform(f"wwhd_src/d/actor/d_a_{unit}.cpp")
     (out/f"{unit}.cpp").write_text(src, encoding="utf-8")
 '@ | & $Python -B - $out
     if ($LASTEXITCODE) { throw 'Valoo transformation failed' }
     foreach ($rate in 0,1) {
-        & $Compiler @flags "-DGABI_T60=$rate" -fsyntax-only "$out/dr.cpp" "$out/dr2.cpp"
+        & $Compiler @flags "-DGABI_T60=$rate" -fsyntax-only "$out/dr.cpp" "$out/dr2.cpp" "$out/arrow.cpp"
         if ($LASTEXITCODE) { throw "Valoo actor syntax failed, GABI_T60=$rate" }
     }
 } finally { Pop-Location }

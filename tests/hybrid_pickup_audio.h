@@ -42,6 +42,9 @@ void mDoAud_seStartName(const char*) { std::abort(); }
 #include "pickup.inc"
 
 void checkCollisionAudio();
+static int probes;
+BOOL dScnPlyAPI_checkPoisonCollision() { return !cancel; }
+extern "C" void wwhd_fork_held_light() { assert(moves == 0); ++probes; }
 void dScnPlyAPI_clearBackgroundMoveFlags(u32) { checkDrawAudio(); }
 void dScnPlyAPI_moveCollision(u32) {
     ++moves;
@@ -74,7 +77,7 @@ void resetItem() {
 void scenePass(int sample, int crossing, float offset, bool withdraw, int expected) {
     submitted = nullptr;
     cancel = withdraw;
-    moves = 0;
+    probes = moves = 0;
     if (sample) {
         ++wwhd_t60_step_counter;
         // Both travel four units per half in opposite directions.
@@ -89,5 +92,6 @@ void scenePass(int sample, int crossing, float offset, bool withdraw, int expect
 #include "collision.inc"
     checkDrawAudio();
     assert(moves == int(fork60::mode() != 2));
+    assert(probes == int(!withdraw && fork60::mode()==1 && t60::steps()==2 && !t60::tick30()));
     assert(grants == expected && saves == expected);
 }

@@ -17,7 +17,7 @@ enum { dEvtType_TALK_e, dEvtType_DOOR_e, dEvtType_OTHER_e, dEvtType_COMPULSORY_e
        dEvtType_POTENTIAL_e, dEvtType_ITEM_e, dEvtType_SHOWITEM_X_e, dEvtType_SHOWITEM_Y_e,
        dEvtType_SHOWITEM_Z_e, dEvtType_SHOWITEM_HD_e, dEvtType_CATCH_e, dEvtType_TREASURE_e,
        dEvtType_PHOTO_e, dEvtType_CHANGE_e };
-enum { dEvtCmd_INDEMO_e = 2, dEvtCnd_CANTALK_e = 1, dEvtMode_NONE_e = 0, dEvtMode_DEMO_e = 2, dEvtMode_COMPULSORY_e = 3 };
+enum { dEvtCmd_INDEMO_e = 2, dEvtCnd_CANTALK_e = 1, dEvtMode_NONE_e = 0, dEvtMode_TALK_e = 1, dEvtMode_DEMO_e = 2, dEvtMode_COMPULSORY_e = 3 };
 struct EventOrder {
     u16 mEventType, mFlag, mHindFlag;
     u32 mActor1, mActor2;
@@ -34,14 +34,22 @@ struct EventControl {
     u32 accepted{};
     s32 order(u32,u32,u32,u32,u32,u32,u32);
     BOOL checkStart(), demoCheck(u32), beforeFlagProc(u32), checkChange(), check();
-    void endProc() { CHECK(false); }
+    int ended{};
+    u8 field_0xde{}, mEventInfoIdx{}, mTalkButton{}, mbInPhoto{}, mItemNo{};
+    BOOL endProc();
+    void talkEnd() { CHECK(false); }
+    void demoEnd() {
+        CHECK(mMode==dEvtMode_DEMO_e && requester);
+        requester->eventInfo.mCommand=player.eventInfo.mCommand=0;
+        ++ended;
+    }
     void changeProc() { CHECK(false); }
     void soundProc() {}
     void setParam(u32 o) { accepted = o; }
     void afterFlagProc(u32) {}
     bool talkCheck(u32) { CHECK(false); }
     bool doorCheck(u32) { CHECK(false); }
-    bool potentialCheck(u32) { CHECK(false); }
+    BOOL potentialCheck(u32);
     bool itemCheck(u32) { CHECK(false); }
     bool talkXyCheck(u32) { CHECK(false); }
     bool photoCheckOrder(u32) { CHECK(false); }
@@ -110,13 +118,83 @@ struct { struct { float mSin{}, mCos=1; } mEntries[65536]; } l_sincos;
 
 #include "hybrid_puzzles_trap.h"
 
+namespace shutter {
+struct Link { u32 mParameters=0xffff6000; int mInitState=2; } link;
+Link* btdPlayer(u32 p) { CHECK(p==0x2000); return &link; }
+u32 dComIfGp_ea() { return 0x70000; }
+constexpr u32 actorEvent_OTHER=dEvtType_OTHER_e, actorEvent_POTENTIAL=dEvtType_POTENTIAL_e;
+u32 player() { return 0x2000; }
+u32 actMngGuest_dEvmng_getEventPrio(u32 managerAddr, u32 id) {
+    CHECK(managerAddr==0x752c4 && id==42);
+    return 0; // BS_SHUTTER_START
+}
+s32 actMngGuest_dEvt_order(u32 controller, u32 kind, u32 priority, u32 flags,
+                          u32 hind, u32 actor, u32 linkAddr, u32 id, u32 info) {
+    CHECK(controller==0x751d0 && priority==255);
+    ::gabi::info=u8(info);
+    return queue.order(kind,priority,flags,hind,actor,linkAddr,id);
+}
+u32 exception;
+namespace gabi {
+template<class T> T load(u32 addr) { CHECK(addr==0x70000+0x52c4+0x24 && sizeof(T)==4); return exception; }
+}
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 #pragma clang diagnostic ignored "-Wunused-variable"
 #include "contacts.inc"
 #pragma clang diagnostic pop
 
+// The spawn is already outside Gohma's trigger. The stage shutter has
+// priority zero in the resource, which resolves to the same 255 as the
+// potential order. Test both arrival orders and the next scene check.
+static void shutterCases(int phase) {
+    for (bool guarded : {false,true}) for (bool bossFirst : {true,false}) {
+        fopAc_ac_c boss{};
+        requester=&boss;
+        queue={}; manager={}; player.eventInfo={};
+        sample(phase);
+        shutter::exception=207;
+        auto intro=[&] {
+            if (!guarded || !shutter::gohmaShutterPending(0x2000))
+                CHECK(shutter::fopAcM_orderPotentialEvent(0x1000,2,65535,0));
+        };
+        auto door=[] { CHECK(shutter::fopAcM_orderOtherEventIdRegister(0,42,255,65535,0,1)); };
+        if (bossFirst) intro();
+        door();
+        if (!bossFirst) intro();
+        queue.check();
+        CHECK(queue.mMode==dEvtMode_DEMO_e && queue.mOrderCount==0);
+        if (!guarded && bossFirst) {
+            CHECK(!manager.starts && boss.eventInfo.mCommand==2 && !player.eventInfo.mCommand);
+            // WAIT_START retries on the very check that releases Gohma.
+            // No idle update is available to clear Link's original demo.
+            door();
+            queue.mEventFlag|=8;
+            queue.check();
+            CHECK(queue.ended==1 && queue.mMode==dEvtMode_DEMO_e);
+        }
+        CHECK(manager.starts==1 && manager.id==42 && player.eventInfo.mCommand==2);
+        CHECK(!boss.eventInfo.mCommand);
+        if (guarded) {
+            intro();
+            CHECK(!queue.mOrderCount);
+            shutter::exception=~0u;
+            queue.mEventFlag|=8;
+            queue.check();
+            CHECK(queue.mMode==dEvtMode_NONE_e && !player.eventInfo.mCommand);
+            sample(phase+2);
+            intro();
+            queue.check();
+            CHECK(queue.mMode==dEvtMode_DEMO_e && boss.eventInfo.mCommand==2);
+            CHECK(!player.eventInfo.mCommand && manager.starts==1);
+        }
+        requester=nullptr;
+    }
+}
 static void queueCases(int phase) {
+    shutterCases(phase);
     using T=daTag_Event_c;
     enqueue=[](T*,int id,u32 num) {
         gabi::info=u8(num);

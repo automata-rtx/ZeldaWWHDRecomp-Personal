@@ -91,6 +91,7 @@ struct Reaction {
     int mPlayerInView{};
     fopAc_ac_c* mpLookTarget{};
 };
+enum { ACTION_OSHI=7, ACTION_DEFENCE=10 };
 struct tn_class : fopAc_ac_c {
     bool mHeadSph{}, mTgCyl{}, mDefenceSph{};
     Reaction mDamageReaction;
@@ -108,8 +109,26 @@ struct bk_class : fopAc_ac_c {
     bool mHasShield=true;
     cXyz mShieldPos, mDefenceSphPos;
     struct Sphere {
-        bool hit{};
-        bool ChkTgHit() { return hit; }
+        enum : unsigned { kHit=1, dCcG_TgRPrm_HitNoActor_e=1 };
+        struct { unsigned mRPrm{}; } mObjTg;
+        struct {
+            unsigned mApid{},mRPrm{};
+            bool deleted{};
+            unsigned GetAc() {
+                if (deleted) mApid=0xffffffffu;
+                return mApid!=0xffffffffu;
+            }
+        } mGObjTg;
+        int reads{};
+        void contact(unsigned id) {
+            reads=0;
+            mObjTg.mRPrm=id!=0;
+            mGObjTg={id,0,false};
+        }
+        bool ChkTgHit() { ++reads; return validated(); }
+#define ChkTgHit validated
+#include "target.inc"
+#undef ChkTgHit
         void* GetTgHitObj() { return this; }
         cXyz* GetTgHitPosP() { return &mSph.mCenter; }
         struct { cXyz mCenter; } mSph;
@@ -128,6 +147,11 @@ struct bk_class : fopAc_ac_c {
 };
 struct mo2_class {
     fopAc_ac_c actor;
+    unsigned mBsPcId=42;
+    struct { s16 y{}; } shape_angle;
+    int health=8,mNoHitTimer{},mOshiCount{},mBtCounter{},mBtWindowTimer{},mDemoCamMode{};
+    bk_class::Sphere mDefenseSph,mHeadSph,mTgCyl;
+    cXyz mSpearShaftPos,mDefenseSphPos;
     Reaction mDamageReaction;
     float mTargetDist{}, mTargetDistY{};
     s16 mTimers[5]{}, mSideStepTimer{}, mTargetAngleY{}, mSoundTargetTimer{};
@@ -213,7 +237,6 @@ bool daMo2_player_view_check(mo2_class* a,cXyz* at,s16 angle,int limit) { return
 
 using TnPlayer=fopAc_ac_c;
 using TnAttention=fopAc_ac_c;
-enum {ACTION_DEFENCE=10};
 static u32 lockTarget;
 static void* dComIfGp_get() { return reinterpret_cast<void*>(uintptr_t(&linkActor)-0x5804); }
 static bool daTn_player_way_check(tn_class*) { return true; }
@@ -225,9 +248,45 @@ bool attentionLockon(u8*) { return true; }
 u32 attentionActionTarget(u8*,int) { return lockTarget; }
 }
 static bk_class::Sphere* registered;
-struct Damage { u32 hitObject{}, hitPosition{}, mpObj{}, pParticlePos{}; int mDamage{}; };
-void at_power_check(Damage* info) { info->mDamage=1; }
-void def_se_set(bk_class*,void*,int) {}
+struct Damage {
+    u32 hitObject{}, hitPosition{}, mpObj{}, pParticlePos{},mpActor{};
+    int mDamage{},mResultingAttackType{},mPlCutBit{},mHitSoundId{},mbDead{};
+};
+using dCcD_GObjInf = bk_class::Sphere;
+struct MoDamage { dCcD_GObjInf* mpObj{}; cXyz* pParticlePos{}; int mDamage{},mResultingAttackType{},mpActor{}; };
+static int power=1,guardSounds,damages;
+static unsigned damagedBy, swordHead;
+static int headPower;
+template<class D> void at_power_check(gabi::Local<D>& info) {
+    info->mDamage=power;
+    if constexpr (std::is_same_v<D,Damage>) {
+        if (swordHead && info->mpObj==swordHead) {
+            info->mDamage=headPower;
+            info->mPlCutBit=8;
+            info->mHitSoundId=2;
+            info->mbDead=1;
+        }
+    }
+}
+template<class A,class D> int cc_at_check(A* actor,gabi::Local<D>& info) {
+    ++damages;
+    unsigned addr;
+    if constexpr (std::is_same_v<D,Damage>) addr=info->mpObj;
+    else addr=gabi::ea(info->mpObj);
+    auto* body=addr==gabi::ea(&actor->mHeadSph)?&actor->mHeadSph:&actor->mTgCyl;
+    CHECK(gabi::ea(body)==addr);
+    if constexpr (std::is_same_v<D,Damage>) {
+        CHECK(info->pParticlePos==gabi::ea(body->GetTgHitPosP()));
+        if (swordHead && addr!=swordHead)
+            CHECK(!info->mPlCutBit && !info->mHitSoundId && !info->mbDead);
+    }
+    damagedBy=body->mGObjTg.mApid;
+    actor->health-=info->mDamage;
+    return 1;
+}
+template<class A> void def_se_set(A*,void*,int) { ++guardSounds; }
+static bool heldDispatch;
+bool mo2_t60_ai_held(mo2_class*) { return heldDispatch; }
 void dComIfG_Ccsp_Set(bk_class::Sphere* p) { registered=p; }
 #include "decisions.inc"
 void sense(tn_class* a) { tn_updateMovementTarget(a,&linkActor); }
@@ -724,8 +783,8 @@ static void shieldWindow() {
                     // Also inject a weak body hit. Sample the
                     // real block and damage gates with a one-point attack.
                     bk_class victim=a;
-                    victim.mDefenceSph.hit=block;
-                    victim.mTgCyl.hit=true;
+                    victim.mDefenceSph.contact(block?81:0);
+                    victim.mTgCyl.contact(81);
                     latches.erase(gabi::ea(&victim.mDefenceSph));
                     readGuard(&victim);
                     hybridCheck("shield-pose",block==(distance<80) && center==want &&
@@ -757,7 +816,223 @@ static void shieldWindow() {
     }
 }
 
+static auto& shieldOf(bk_class& a) { return a.mDefenceSph; }
+static auto& shieldOf(mo2_class& a) { return a.mDefenseSph; }
+
+template<class Enemy> static void guardDelivery() {
+    enum { Arrow, Same, Both, Overlap, Simultaneous, Immune, Reentry, Reuse, Skip, Freeze, Unknown, Miss };
+    constexpr unsigned sword=81, arrow=82;
+    for (int phase : {1,2}) for (int test=Arrow;test<=Miss;++test) {
+        Enemy a;
+        a.mBsPcId=1000+frame;
+        guardSounds=damages=damagedBy=0;
+        int time=0;
+        for (int f=0;f<3;++f) tick([&](int) {
+            const int elapsed=++time-phase;
+            const int when=test==Reentry?2:test==Simultaneous?0:1;
+            if (elapsed==when) {
+                if (test==Immune) a.mNoHitTimer=2;
+                if (test==Reuse) ++a.mBsPcId;
+                if (test==Skip || test==Freeze) t60_step_counter_advance();
+                if (test==Freeze) ++wwhd_fork_hit_stop_steps;
+            }
+            shieldOf(a).contact(elapsed==0 || (elapsed==1 && test==Overlap)?sword:0);
+            a.mHeadSph.contact(elapsed==1 && test==Both?sword:0);
+            unsigned body=(test==Same || (test>=Reentry && test<=Freeze))?sword:arrow;
+            if (test==Unknown) body=0xffffffffu;
+            if (test==Miss) body=0;
+            a.mTgCyl.contact(elapsed==when?body:0);
+            readGuard(&a);
+            CHECK(shieldOf(a).reads==1 && a.mHeadSph.reads<=1 && a.mTgCyl.reads<=1);
+            const bool due=elapsed>=when && test!=Same && test!=Immune && test!=Freeze && test!=Unknown && test!=Miss;
+            hybridCheck("guard-delivery",damages==int(due) && a.health==8-int(due) &&
+                (!due || damagedBy==body) && guardSounds==int(elapsed>=0),
+                "phase=%d case=%d elapsed=%d guards=%d damage=%d source=%u",phase,test,elapsed,guardSounds,damages,damagedBy);
+        });
+    }
+    for (int strength : {1,4}) for (int phase : {1,2}) {
+        Enemy a;
+        a.mBsPcId=2000+frame;
+        guardSounds=damages=0;
+        power=strength;
+        tick([&](int i) {
+            shieldOf(a).contact(i==phase?sword:0);
+            a.mTgCyl.contact(i==phase?sword:0);
+            readGuard(&a);
+        });
+        CHECK(guardSounds==1 && damages==int(strength==4 && std::is_same_v<Enemy,bk_class>));
+        power=1;
+    }
+    hybrid=0;
+    Enemy legacy;
+    guardSounds=damages=0;
+    tick([&](int i) {
+        shieldOf(legacy).contact(i==1?sword:0);
+        legacy.mTgCyl.contact(i==2?arrow:0);
+        readGuard(&legacy);
+    });
+    CHECK(guardSounds==1 && !damages);
+    hybrid=1;
+}
+
+// The shield can retain its radius while defence expires and both body
+// targets are restored. A weak sword on the head cannot eat the arrow.
+static void simultaneousBoko() {
+    for (int phase : {1,2}) for (int strength : {1,4})
+    for (unsigned cylinder : {0u,81u,82u}) for (bool recent : {false,true}) {
+        bk_class a;
+        a.mBsPcId=5000+frame;
+        a.mOshiCount=7;
+        a.dr.mAction=recent?15:ACTION_FIGHT_RUN;
+        a.mRecentHitTimer=recent?3:0;
+        guardSounds=damages=damagedBy=0;
+        swordHead=gabi::ea(&a.mHeadSph);
+        headPower=strength;
+        tick([&](int i) {
+            a.mDefenceSph.contact(i==phase?81:0);
+            a.mHeadSph.contact(i==phase?81:0);
+            a.mTgCyl.contact(i==phase?cylinder:0);
+            readGuard(&a);
+            CHECK(a.mDefenceSph.reads==1 && a.mHeadSph.reads<=1 && a.mTgCyl.reads<=1);
+            if (i==phase) CHECK(a.mTgCyl.reads==int(strength<4));
+        });
+        const unsigned winner=strength==4?81:(!recent && cylinder==82?82:0);
+        CHECK(guardSounds==1 && a.dr.mPushback==-20 && !a.mOshiCount && a.mNoHitTimer==4);
+        CHECK(damages==int(winner!=0) && damagedBy==winner && a.health==8-(winner?strength:0));
+        swordHead=0;
+    }
+}
+
+template<class Enemy> static void guardValidity() {
+    for (int phase : {1,2}) for (int delay : {0,1}) for (bool noActor : {false,true}) {
+        Enemy a;
+        a.mBsPcId=6000+frame;
+        guardSounds=damages=damagedBy=0;
+        int time=0;
+        for (int f=0;f<2;++f) tick([&](int) {
+            const int elapsed=++time-phase;
+            auto& shield=shieldOf(a);
+            // Identical raw hit with no resolvable actor. Only the native
+            // HitNoActor exception permits the block to enter history.
+            shield.contact(elapsed==0?0xffffffffu:0);
+            shield.mGObjTg.mRPrm=noActor;
+            a.mHeadSph.contact(0);
+            a.mTgCyl.contact(elapsed==delay?82:0);
+            readGuard(&a);
+            CHECK(shield.reads==1 && a.mTgCyl.reads<=1);
+        });
+        CHECK(guardSounds==int(noActor) && damages==int(!noActor));
+        CHECK(a.health==(noActor?8:7) && damagedBy==(noActor?0:82));
+    }
+    for (int phase : {1,2}) {
+        Enemy a;
+        a.mBsPcId=7000+frame;
+        guardSounds=damages=0;
+        int time=0;
+        for (int f=0;f<2;++f) tick([&](int) {
+            const int elapsed=++time-phase;
+            auto& shield=shieldOf(a);
+            shield.contact(elapsed==0?81:0);
+            shield.mGObjTg.deleted=true;
+            a.mHeadSph.contact(0);
+            a.mTgCyl.contact(elapsed==1?81:0);
+            readGuard(&a);
+            CHECK(shield.reads==1);
+            if (elapsed==0) CHECK(shield.mGObjTg.mApid==0xffffffffu);
+        });
+        CHECK(!guardSounds && damages==1 && damagedBy==81);
+    }
+}
+
+static void moblinGuard() {
+    // A mode change selects the new radius after the damage read. The
+    // preceding two samples still determine the registered shaft point.
+    for (int phase : {1,2}) for (int from : {ACTION_DEFENCE,ACTION_OSHI}) {
+        mo2_class a;
+        a.mBsPcId=8000+frame;
+        const int to=from==ACTION_DEFENCE?ACTION_OSHI:ACTION_DEFENCE;
+        int t=0;
+        for (int f=0;f<5;++f) tick([&](int) {
+            ++t;
+            a.mDamageReaction.mAction=t<4+phase?from:to;
+            a.mSpearShaftPos.x=float(t*t);
+            heldDispatch=t==6+phase;
+            guardPose(&a);
+            readGuard(&a);
+            if (!heldDispatch) spear(&a);
+            if (t>2) {
+                const int sampled=t-2==6+phase?t-3:t-2;
+                CHECK(registered->mSph.mCenter.x==sampled*sampled);
+                CHECK(registered->radius==(a.mDamageReaction.mAction==ACTION_DEFENCE?62.5f:87.5f));
+            }
+            heldDispatch=false;
+        });
+    }
+    for (int action : {ACTION_DEFENCE,ACTION_OSHI}) for (int dir : {-1,1})
+    for (int steps : {1,2}) {
+        mo2_class a;
+        a.mBsPcId=3000+frame;
+        a.mDamageReaction.mAction=action;
+        auto joint=[&](int t) { return float(dir*t*t); };
+        int half=0;
+        for (int f=0;f<6;++f) tick([&](int) {
+            half+=2/steps;
+            a.mSpearShaftPos.x=joint(half); // calc precedes damage_check
+            guardPose(&a); readGuard(&a); spear(&a);
+            CHECK(registered==&a.mDefenseSph);
+            if (half<=2) return;
+            const float reach=(action==ACTION_DEFENCE?62.5f:87.5f)+20;
+            const float want=joint(half-2), center=registered->mSph.mCenter.x;
+            for (int side : {-1,1}) for (float offset : {-.25f,.25f}) {
+                const float tip=want+side*(reach+offset);
+                const bool hit=std::abs(tip-center)<registered->radius+20;
+                mo2_class victim=a;
+                victim.mBsPcId+=unsigned(half);
+                victim.mDefenseSph.contact(hit?81:0);
+                victim.mTgCyl.contact(81);
+                readGuard(&victim);
+                hybridCheck("spear-edge",center==want && hit==(offset<0) &&
+                    victim.health==(offset<0?8:7) && victim.mDamageReaction.mPushback==(offset<0?-15:0),
+                    "action=%d steps=%d half=%d center=%.1f expected=%.1f hit=%d hp=%d push=%.1f",
+                    action,steps,half,center,want,hit,victim.health,victim.mDamageReaction.mPushback);
+            }
+        },steps);
+        a.mDamageReaction.mAction=ACTION_FIGHT_RUN;
+        tick([&](int) { guardPose(&a); readGuard(&a); CHECK(registered->radius<0); },steps);
+        a.mDamageReaction.mAction=action;
+        tick([&](int) {
+            guardPose(&a); readGuard(&a); spear(&a);
+            CHECK(registered->mSph.mCenter.y==-10000);
+        },steps);
+    }
+    for (int test=0;test<5;++test) {
+        mo2_class a;
+        a.mBsPcId=4000+frame;
+        a.mDamageReaction.mAction=ACTION_OSHI;
+        tick([&](int i) {
+            a.mDefenseSphPos.x=i*10;
+            guardPose(&a);
+        });
+        if (test==0) ++a.mBsPcId;
+        if (test==1) t60_step_counter_advance();
+        if (test==2) a.mDemoCamMode=1;
+        if (test==3) a.mbHasInnateWeapon=0;
+        if (test==4) { t60_step_counter_advance(); ++wwhd_fork_hit_stop_steps; }
+        a.mDefenseSphPos.x=30;
+        tick([&](int i) {
+            guardPose(&a);
+            CHECK(registered->mSph.mCenter.x==(test==4 && i==1?20:30));
+        });
+    }
+}
+
 int main() {
+    simultaneousBoko();
+    guardValidity<bk_class>();
+    guardValidity<mo2_class>();
+    guardDelivery<bk_class>();
+    guardDelivery<mo2_class>();
+    moblinGuard();
     dodgeWindow();
     shieldWindow();
     protection();
@@ -823,6 +1098,7 @@ int main() {
     pursuitSight();
     pursuitFreshness();
     guardPursuit();
-    std::puts("PASS enemy sensing, pursuit, patrol sight, phase crossings, cooldown, hit stop, cancellation and legacy gates");
-    return hybridResults();
+    const int result=hybridResults();
+    if (!result) std::puts("PASS enemy guards, damage delivery, sensing, pursuit, phase crossings, cooldown, hit stop and legacy gates");
+    return result;
 }

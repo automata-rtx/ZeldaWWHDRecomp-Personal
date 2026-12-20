@@ -335,6 +335,7 @@ void reset_pair() { // FORK: restored states start on a full update
     g_hold_req.clear();
     g_hold_frame = ~0u;
     hybridOwner = fork::hybrid::active();
+    fork::hybrid::inputSession.fetch_add(1, std::memory_order_relaxed);
     fork::hybrid::generation.fetch_add(1, std::memory_order_relaxed);
 }
 void pass_begin(bool interp_on, bool hold, int phase, int passes, uint64_t logic_steps) {

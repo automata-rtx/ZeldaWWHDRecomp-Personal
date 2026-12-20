@@ -1293,10 +1293,15 @@ void merge_buttons(input::PadState& s, const input::PadState& b) {
     set_menu_buttons(s, menu);
 }
 
-uint32_t MenuGate::apply(const input::PadState& s, bool play) {
+uint32_t MenuGate::apply(const input::PadState& s, bool play, bool preserve_fresh) {
     const uint32_t out = play ? s.buttons : menu_buttons(s);
-    if (in_play >= 0 && play != (in_play != 0))
-        held_back |= out & ~last & (s.menu_on | s.menu_off);  // only what the menu bindings change
+    if (in_play >= 0 && play != (in_play != 0)) {
+        // Hybrid can deliver a queued tap on the first read in the new
+        // context. Only a bit already down in that view crosses the change.
+        // Another simultaneous press can mask a remap in today's combined bits.
+        held_back |= out & ~last & (preserve_fresh ? previous_other : (s.menu_on | s.menu_off));
+    }
+    previous_other = play ? menu_buttons(s) : s.buttons;
     in_play = play ? 1 : 0;
     held_back &= out;  // let go: free again
     last = out & ~held_back;

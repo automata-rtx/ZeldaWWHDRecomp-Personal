@@ -41,6 +41,14 @@ Link submits his sword, spin and Skull Hammer at the physical pose. The hammer's
 
 ## Boundaries to verify
 
+- Mothula's body protection starts on the damage read. Check eight full
+  original intervals from either half, including a freeze between steps.
+  Other behavior timers keep their original decision cadence.
+- When Phantom Ganon's orb begins steering at the closing boundary, its
+  range and turn use the same starting pose. Check both homing modes,
+  the last protected half and a return at expiry. Steering must never
+  open the reflection gate early.
+
 - The scheduler check in `tests/hybrid_actor_gate.h` reaches both steps for 34 encounter profiles, including bombs. Each actor also has its own action and contact conditions. A scheduler pass alone cannot establish that every attack reaches both steps.
 - Check the first playable turn after a script, the last vulnerable turn before a phase change and a hit during an animation change. Phantom's opening translation belongs to the script. Ganondorf's finishing sequence suppresses ordinary attack shapes.
 - Supporting actors have separate restrictions. Check [mixed riders and tower collapse](boss-tower.md), [elemental states](boss-wizard.md), [Stalfos reassembly and Morth detachment](boss-mini.md) in addition to the main actor.

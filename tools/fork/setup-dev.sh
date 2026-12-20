@@ -8,7 +8,7 @@
 # Env: WWHD_TC, WWHD_DEV as in build-windows.sh; WWHD_WUA the .wua (default below)
 set -euo pipefail
 TC="${WWHD_TC:-F:/DevelopmentProjects/wwhd-toolchain}"
-DEV="${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}"
+DEV="${WWHD_DEV:-F:/DevelopmentProjects/WWHD-upstream}"
 WUA="${WWHD_WUA:-F:/Games/WindWakerHD/Legend of Zelda, The - The Wind Waker HD (USA, Asia) (En,Fr,Es).wua}"
 # reuse the pinned compiler already unpacked for the runtime build instead of a second download into data/toolchain
 export WWHD_TOOLCHAIN_DIR="$TC/llvm-mingw-20260922-ucrt-x86_64"

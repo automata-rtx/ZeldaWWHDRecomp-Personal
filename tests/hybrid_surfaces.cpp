@@ -16,6 +16,8 @@ struct cXyz {
     float x=0,y=0,z=0;
     void set(float a,float b,float c) { *this={a,b,c}; }
     void copy(const cXyz& p) { *this=p; }
+    cXyz operator-(cXyz p) const {return {x-p.x,y-p.y,z-p.z};}
+    cXyz outprod(cXyz p) const {return {y*p.z-z*p.y,z*p.x-x*p.z,x*p.y-y*p.x};}
 };
 struct Place { cXyz pos,angle; int roomNo=0; };
 struct Actor { unsigned mBsPcId=11; Place current,home; int mProcName=0; u32 parentActorID=11; } player;
@@ -61,6 +63,7 @@ template<class T> struct ProtectedLocal {
     T value{};
     T* get() { return &value; }
     T* operator->() { return get(); }
+    T& operator*() { return value; }
     operator T*() { return get(); }
 };
 struct dSv_info_c {
@@ -101,6 +104,7 @@ unsigned offsetsInitialized;
 struct J3DModel { Basis mBaseTransformMtx{}; int calls=0; void calc() { ++calls; } };
 struct dBgW {
     bool used=true;
+    u32 m_id=2;
     int moves=0;
     float base=0,old=0,now=0;
     bool ChkUsed() { return used; }
@@ -188,7 +192,7 @@ float fmuls_ppc(float a,float b) { return a*b; }
 #include "ease.inc"
 #define addCalc cLib_addCalc
 struct LeafColor {};
-struct Quaternion {};
+struct Quaternion {float x=0,y=0,z=0,w=1;};
 struct LeafEmitter { int plays=0; void playCreateParticle() { ++plays; } };
 int dComIfGp_getReverb(int) { return 0; }
 void seStartLevel(int,cXyz*,int,int) { ++sounds; }
@@ -197,7 +201,9 @@ void colorEmitter(LeafEmitter**,LeafColor*) {}
 void cCcS_Set(cCcS*,void*) {}
 void mDoMtx_quatSlerp(Quaternion*,Quaternion*,Quaternion*,float) {}
 void copyRotation(Quaternion*,Quaternion*) {}
-float fopAcM_searchActorDistanceXZ(Actor*,Actor*) { return 271; }
+float fopAcM_searchActorDistanceXZ(Actor* a,Actor* b) {
+    return std::hypot(a->current.pos.x-b->current.pos.x,a->current.pos.z-b->current.pos.z);
+}
 void resetRotation(Actor*) {}
 struct daLlift_c : Actor {
     J3DModel model,*mpModel=&model;
@@ -206,7 +212,7 @@ struct daLlift_c : Actor {
     Quaternion mCurrentRotation,mTargetRotation;
     cXyz eyePos;
     struct { void SetC(cXyz*) {} } mCyl;
-    s16 mActorLifetimeFrameCount=0;
+    s16 mActorLifetimeFrameCount=0,mTiltAngle=0;
     u8 mStartDelay=0,mbPlayerRiding=0,mbRiseWobble=0,mbDescendReady=1,mbIsDescending=1,mbIsAscending=0;
     int effects=0;
     float visual=0;
@@ -218,6 +224,96 @@ struct daLlift_c : Actor {
 };
 #include "descent.inc"
 #include "leaf.inc"
+namespace leafTest {
+using u16=uint16_t;
+static int rolls,tilts;
+static cXyz up_vec{0,1,0};
+int fopAcM_GetName(Actor* a){return a->mProcName;}
+float cM_rndFX(float){++rolls;return 0;}
+float cM_scos(s16 a){return cM_ssin(s16(a+16384));}
+float PSVECSquareMag(cXyz* a){return a->x*a->x+a->y*a->y+a->z*a->z;}
+float sqrtf_guest(float x){return std::sqrt(x);}
+bool normalizeRS(cXyz* a){return PSVECSquareMag(a)>0;}
+void cLib_addCalcAngleS2(s16*,s16,int,int){CHECK(dt==1);++tilts;}
+namespace mDoMtx_stack_c {
+void YrotS(s16 y){CHECK(!y);}
+void multVec(cXyz* v,cXyz* out){*out=*v;}
+}
+#include "leafRide.inc"
+void run(){
+    Actor& link=player;
+    Actor crate;
+    const auto saved=player;
+    link.mProcName=0xA8; link.current.pos.z=0;
+    for(bool earlier:{false,true}) for(int mask:{0,1,2,3}){
+        daLlift_c a;
+        a.current.pos.y=560;
+        a.mbDescendReady=a.mbIsDescending=0;
+        a.mStartDelay=12;
+        a.mbRiseWobble=1;
+        rolls=tilts=0;
+        for(int i=0;i<2;++i){
+            ++stamp; tick=i;
+            link.current.pos.x=(mask&(1<<i))?40.f:271.f;
+            auto board=[&]{
+                if(mask&(1<<i)) for(int repeat=0;repeat<2;++repeat)
+                    rideCallBack(&a.bg,&a,&link);
+            };
+            if(earlier) board();
+            a._execute();
+            if(!earlier) board();
+            if(!i) CHECK(a.mbDescendReady==(mask&1) && !a.mbPlayerRiding &&
+                         a.mbRiseWobble && !rolls && !tilts && a.mStartDelay==12);
+        }
+        CHECK(a.mbDescendReady==bool(mask) && a.mStartDelay==11);
+        CHECK(rolls==bool(mask&2) && tilts==bool(mask&2) && dt==.5f);
+        // Only entry is sticky. A short visit cannot block descent at
+        // the next poll once Link has left the 270-unit circle.
+        if(mask==1) CHECK(a.mbIsDescending && a.current.pos.y==550);
+        if(!mask || (earlier && (mask&2))) CHECK(!a.mbIsDescending);
+        if(mask==1) {
+            link.current.pos.x=40;
+            tick=false;rideCallBack(&a.bg,&a,&link);
+            tick=true;rideCallBack(&a.bg,&a,&link);
+            CHECK(a.mbPlayerRiding && rolls==1 && tilts==1);
+        }
+    }
+    // A genuine midpoint landing, then a two-unit departure. Poll the
+    // current player on either side of the strict XZ boundary.
+    for(bool earlier:{false,true}) for(float end:{269.f,270.f,271.f}){
+        daLlift_c lift;
+        lift.current.pos.y=560;
+        lift.mbDescendReady=lift.mbIsDescending=0;
+        lift.mStartDelay=12;
+        link.current.pos.x=0; link.current.pos.z=269; link.current.pos.y=560;
+        ++stamp; tick=false;
+        if(earlier) rideCallBack(&lift.bg,&lift,&link);
+        lift._execute();
+        if(!earlier) rideCallBack(&lift.bg,&lift,&link);
+        CHECK(lift.mbDescendReady && !lift.mbPlayerRiding && !lift.mbIsDescending);
+        ++stamp; tick=true;
+        link.current.pos.z=end; link.current.pos.y=559;
+        lift._execute();
+        CHECK(lift.mbIsDescending==(end>270) && lift.current.pos.y==(end>270?550:560));
+        CHECK(lift.mStartDelay==11);
+        if(end<=270){
+            ++stamp; tick=false; lift._execute();
+            link.current.pos.z=271;
+            ++stamp; tick=true; lift._execute();
+            CHECK(lift.mbIsDescending && lift.current.pos.y==550 && lift.mStartDelay==10);
+        }
+    }
+    daLlift_c a,other;
+    tick=false; a.mbDescendReady=0;
+    rideCallBack(&other.bg,&a,&link);
+    rideCallBack(&a.bg,&a,&crate);
+    a.bg.used=false;rideCallBack(&a.bg,&a,&link);a.bg.used=true;
+    mode=2; rideCallBack(&a.bg,&a,&link);
+    mode=0; rideCallBack(&a.bg,&a,&link);
+    mode=1; CHECK(!a.mbDescendReady && !a.mbPlayerRiding);
+    player=saved;
+}
+}
 
 struct { float mChainLength=1000,mLengthRange=400,mChainForce=.1f,mChainDamping=.9f,mRideForce=.005f; } l_HIO;
 float balanceSquaredMagnitude(cXyz* a) { return a->x*a->x+a->z*a->z; }
@@ -507,6 +603,7 @@ int main() {
         if(i==4) CHECK(control.mRotState==6 && control.mRotAngle==0x1800);
         tick=false; held=false; steps=2; dt=.5f;
     }
+    leafTest::run();
     daLlift_c pad;
     constexpr float start=560;
     pad.current.pos.y=start;

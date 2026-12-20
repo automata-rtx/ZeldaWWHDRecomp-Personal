@@ -25,7 +25,8 @@ void swlightInitChar(unsigned char*);
 void swlightInitByte(unsigned char*);
 #include "d/actor/d_a_obj_swlight.cpp"
 '@ | Set-Content "$out/light-syntax.cpp" -Encoding UTF8
-    $syntax = @("$out/light-syntax.cpp",'decomp/wwhd_src/SSystem/SComponent/c_cc_s.cpp')
+    $syntax = @("$out/light-syntax.cpp",'decomp/wwhd_src/SSystem/SComponent/c_cc_s.cpp',
+        'decomp/wwhd_src/d/d_s_play_8.cpp','decomp/wwhd_src/d/d_kankyo_rain_poison_move.cpp')
     foreach ($name in 'obj_swheavy','obj_swflat','tag_light','npc_md_exec','obj_mmrr','obj_swpush','player_main_04') {
         $src = Get-Content "decomp/wwhd_src/d/actor/d_a_$name.cpp" -Raw
         # Guest globals are initialized by the game data image.
@@ -61,6 +62,10 @@ void swlightInitByte(unsigned char*);
         [regex]::Match($anm,'(?ms)^namespace j3d_t60 \{.*?^\} // namespace j3d_t60').Value
         Export-EnvironmentFunctions 'J3DAnimation' 'J3DFrameCtrl::update'
     } | Set-Content "$out/lamp.inc" -Encoding UTF8
+    & {
+        Export-EnvironmentFunctions 'm_Do/m_Do_ext_material_anm' 'material_layout::mDoExt_baseAnm::play'
+        Export-EnvironmentFunctions 'd/d_wind_arrow' 'dWindArrow_c::execute'
+    } | Set-Content "$out/arrow.inc" -Encoding UTF8
     & {
         Export-EnvironmentFunctions 'd/d_detect' 'search_tag_light','dDetectState_c::chk_light'
         'namespace daTagLight {'
@@ -110,6 +115,27 @@ void swlightInitByte(unsigned char*);
         Write-Output "Rejected $fault"
     }
     $server='SSystem/SComponent/c_cc_s'
+    $weather = Get-Content decomp/wwhd_src/d/d_kankyo_rain_poison_move.cpp -Raw
+    foreach ($sample in @(
+        @('poison-half','if (light && state == ParticleMoving)', '#endif'),
+        @('poison-curse','if (current == hero &&','count = (u32)at<Environment>'))) {
+        $lo = $weather.IndexOf($sample[1])
+        $hi = $weather.IndexOf($sample[2],$lo)
+        if ($lo -lt 0 -or $hi -le $lo) { throw "Cannot isolate $($sample[0])" }
+        $weather.Substring($lo,$hi-$lo) | Set-Content "$out/$($sample[0]).inc" -Encoding UTF8
+    }
+    $start = $weather.IndexOf('s32 timer = (s16)at<POISON_EFF>')
+    $end = $weather.IndexOf('} else if ((u8)at<POISON_EFF>', $start)
+    if ($start -lt 0 -or $end -le $start) { throw 'Cannot isolate poison timer' }
+    ($weather.Substring($start,$end-$start) + '}') | Set-Content "$out/poison-timer.inc" -Encoding UTF8
+    $play = Get-Content decomp/wwhd_src/d/d_s_play_8.cpp -Raw
+    $early = [regex]::Match($play, '(?m)^ +if \(audio\.midpoint .*\r?\n +fork60::beam::receiver\(\);')
+    if (!$early.Success) { throw 'Cannot isolate held shield registration' }
+    $early.Value | Set-Content "$out/poison-receiver.inc" -Encoding UTF8
+    $start = $play.IndexOf('if (t60_world_runs(kT60W_Poison))')
+    $end = $play.IndexOf('if (t60_world_runs(kT60W_BgMove))')
+    if ($start -lt 0 -or $start -ge $end) { throw 'Cannot isolate scene poison dispatch' }
+    $play.Substring($start,$end-$start) | Set-Content "$out/poison-dispatch.inc" -Encoding UTF8
     Export-EnvironmentFunctions $server 'cCcSState::Set','cCcSState::ClrAtHitInf','cCcSState::ClrTgHitInf','cCcSState::ChkNoHitAtTg','cCcSState::SetAtTgCommonHitInf','cCcSState::ChkAtTg' |
         Set-Content "$out/server.inc" -Encoding UTF8
     Export-EnvironmentFunctions $server 'cCcSState::Move' | Set-Content "$out/beam-move.inc" -Encoding UTF8
@@ -117,7 +143,7 @@ void swlightInitByte(unsigned char*);
     if ($LASTEXITCODE) { throw 'Beam compilation failed' }
     & "./$out/beams.exe"
     if ($LASTEXITCODE) { throw 'Beam checks failed' }
-    foreach ($fault in 'stale-held','wall-leak','early-clip','last-face') {
+    foreach ($fault in 'stale-held','wall-leak','early-clip','last-face','poison-stale','poison-disabled','poison-early') {
         $failure = & "./$out/beams.exe" $fault 2>&1
         if ($LASTEXITCODE -ne 1 -or "$failure" -notmatch 'beam line \d+') {
             throw "Beam fault $fault was not detected"

@@ -39,7 +39,8 @@ bool stepped_this_pass(uint32_t proc);  // a converted process that executed on 
 // Whole-form actors (decomp d/t60_whole.h through wwhd_t60_whole_picture): the execute of a whole-form actor on this pass's step
 // (a step before the tick30 step) was a picture step, no step of its own. Its model's matrices of this step are not kept
 // in its draw history (WWHD_T60_WHOLE_BLEND=0: kept, as before), so it is drawn between its frame ends: skeleton and base
-// blended joint by joint like the interpolated world, with no per-actor picture hook. Draw only (no logic).
+// blended joint by joint like the interpolated world, with no per-actor picture hook. Hybrid model and word histories
+// remember execute-time markers for display-only repeats of that midpoint. Draw-time markers stay pass-local.
 void note_picture(uint32_t proc);
 bool picture_step(uint32_t proc);  // noted on this pass (same process id)
 // Link carried (decomp d/actor/d_a_player_carry_t60.h through wwhd_t60_link_carry): a whole-form carrier moved Link on

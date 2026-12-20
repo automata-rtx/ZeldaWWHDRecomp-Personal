@@ -10,6 +10,25 @@ For [bosses](../docs/fork/hybrid-bosses.md), run `tools/fork/hybrid-check.ps1`. 
 
 `hybrid_actor_gate.h` checks scheduler dispatch. A dispatched profile can still skip movement inside its execute function. The actor fixtures must establish which branches execute. `hybrid_boss_contacts.h` runs the real server with controlled geometry, including part replacement, veto, an ending swing, hammer, a curved miss and a projectile stopped by terrain. The trap fixture tests native cylinder and shield paths. None of these isolated checks demonstrates an entire fight.
 
+## Two-step regressions
+
+Run `tools/fork/hybrid-check.ps1`. In addition to shared-time references,
+exercise an input or contact that starts on the closing step and must
+survive into the next opening step.
+
+| Fixture | Required observation |
+| --- | --- |
+| `hybrid_walk_input`, `hybrid_link_contacts` | Preserve the continued turn and toe displacement, ordinary launch acceleration, cap and height. Accept a fresh swim restart while respecting boarding and terrain. |
+| `hybrid_buttons_test`, `hybrid_clock_test`, `hybrid_cannon_test`, `hybrid_sailing` | One transition per controller poll across repeat reads, context switches and cap changes. Normalize mouse velocity before clamping. Require same-step spawn, launch heading, sound, lock and ammo. Check reload just before and at expiry, empty ammunition and cancellation. |
+| `hybrid_enemies`, `hybrid_knockback` | Guard and body hits with equal and different attacker IDs, spear edges, reused actor slots and wall release from both phases. Same ID alone cannot distinguish two adjacent attacks with no separation. |
+| `hybrid_mini_combat`, `hybrid_phantom_physics` | Measure protection from damage through freezes. Check orb movement against independent steering geometry while the hit gate remains closed. |
+| `hybrid_water`, `hybrid_decks`, `hybrid_surfaces` | Compare ship tilt through boss-warp resets, retain partial path travel on an ordinary stop or impact, test a held rider and cross the leaf lift distance boundary in both orders. |
+| `hybrid_puzzles` | Check real event orders, refusal, retry, stale owner, tangency, narrow entry, held occupancy and warp mesh replacement. |
+| `hybrid_gohma_intro`, `hybrid_puzzles` | Start at the entrance before player initialization. Race both equal-priority orders. Reproduce the unguarded retry at camera release and test the guarded sequence, cancellation, accepted intro and rematch. The actual scripted dash still needs play verification. |
+| `hybrid_magtail` | Run the lowered ground check and restored center through both light plate layouts. Test both actor orders, removal, bounce, re-entry and a heavy plate. |
+| `hybrid_fairy` | Follow the animation window through catch approval, competing collision, final normal turn and escape. Check rejection, prior contact and a switch to one step. Use the fairy's original catch limits and body size with `cM3d_Cross_CylCylDepth`. Link's pose and relative motion are controlled. |
+| `hybrid_pickup_audio`, `hybrid_environment` | A poison-only scene probes held shields before collision. Run the clipped beam through the particle query and weather countdown. The fixture replaces the native capsule intersection with known axis geometry. Reject stale, disabled and prematurely decremented cases. |
+
 ## Door and presentation regressions
 
 These fixtures run under `tools/fork/hybrid-check.ps1`. Each can also run directly from `tests/`.
@@ -62,6 +81,9 @@ The table includes the original gaps from parent `9ba43698`, decomp `5be8f4d6`, 
 | `head-damage` | A fixed health subtraction bypassed attack classification on detached Stalfos heads. | A landed jump cut retains its own damage if Link starts a spin before the read. Check a miss, protection and a separate spin contact. Skip the reader on the first vulnerable hit. Reject retirement, a different attacker and an intervening skull decision. |
 | `upper-landing` | The simulated floor counted equality as penetration. | Use the game's strict ground check, derive first contact from the move-before-gravity arc and follow the Stalfos upper body through landing and recovery. |
 | `rope-hint` | Rope damage and retirement never exercised a replacement cut at timer expiry. | Cut before, at and after expiry. Check register `0xA507`, the type-6 hint decision and request count. Include weak hits, saturation and the final break. |
+| `rope-release`, `rope-support`, `rope-lava`, `rope-damage` | The last cut could swallow a later flame command and leave a whole-frame rider hold. | Check the first command, gravity, mesh, carried center and Link's lava decision for both cut phases and both actor orders. Include unsupported contact below the magma plane. Actual deck edges and the live eruption phase remain unverified. |
+| `cannon-fire`, `cannon-aim`, `cannon-gate` | An opening press waited for closing and could use a later heading. | Count spawns on each call and measure reload from the input edge. Check hull steering and free aim separately. |
+| `hybrid_tower_actors` player cannon | A closing update could advance a freshly spawned bomb by a whole frame. | Compare both phases to elapsed-time flight and gravity onset. Check wind decay, fresh gusts, the disabled timed fuse, land and water blast registration, and duplicate visits. Movement and collision services are controlled. |
 | `swift-wind` | The Swift Sail setter did nothing in the fixture. | Turn across a wind-sector boundary in either direction and jump on either half. Check the saved heading and the next weather update. Include no jump, no crossing and ordinary sail. |
 | `landing-turn` | Countdown and steering were tested separately. | Land on flat water in either half. Follow recovery through expiry with both turn directions and a straight course. Check speed, heading and XZ against native steering order. |
 | `flower-draw`, `grass-draw` | Tests bypassed pending ground placement or checked only particle timers. | Use real packet setup, update and cut paths with 17 flowers or 31 grass blades. Add zero to three pictures between physical samples, including an intervening camera that culls the plants. Check ground queries, height, eligibility, a brief crossing, a miss and single drops. |
@@ -85,6 +107,11 @@ The runtime climbing check also required a hold on verified wall entry after tha
 - Register each new regression ID with its fixture in `tools/fork/hybrid-regressions.ps1`. Call `hybridCheck` on the actual observations and return `hybridResults()` after independent cases. Keep setup and extraction failures fatal. A missing, duplicate, malformed or failed result cannot pass. Retain the failing example after correcting gameplay.
 
 ## Ground controls and sailing
+
+- `hybrid_environment` dispatches the ship and wind arrow through the process gate. It runs the arrow execute, material playback and frame controller at changing wind power on both phases. Check exact half-step advances, looping, zero wind and legacy exclusion.
+- `hybrid_valoo` also drives the ship-relative arrow transform and runtime pose history at 60, 90, 120, 144, 175 and 240 fps. Check steering, vertical motion, independent wind direction and a visibility gap. Restoring the anchor cache alone failed 237/303 synthetic positions. The current maximum error is 0.00001018 units, below one float spacing at 192. For the shared actor checks see [animation timing](../docs/fork/hybrid-valoo.md).
+- `hybrid_sail_motion` runs the grid execute, deformation, normal builders and smoothing helpers with a synthetic rest mesh. Compare the full mesh, both faces, clocks and gains to stock at shared times. Independently check a corner's ripple and shading at half time, the amplitude lag in crosswind, and one-shot commands arriving on either step. Exercise furling, freeze, gaps and process replacement. Removing the lag failed all 41 crosswind cases.
+- `hybrid_sail_cloth` drives distinct midpoint poses through the draw and upload at 60, 90, 100, 120, 144, 175 and 240 fps. Restoring frame-end blending failed 290 of 371 position samples. Check normalized lighting, opposite normals, mast motion, cuts, GPU buffer selection and restoration, reappearance, actor reuse, disabled history and switching modes on a pending pair. GPU submission uses test doubles.
 
 - `hybrid_walk_input` follows normal speed and heading through foot movement. `hybrid_cut_input` exercises buffered presses, hit windows, combo expiry and travel. `hybrid_climb` covers wall entry and sustained push delays. Check actual animation and collision together on uneven ground.
 - `hybrid_world_input` runs the game’s hold and toggle decisions, transition effects and wind smoothing. Actor availability, pad levels, audio sinks and wind commands are synthetic. `hybrid_follow` checks automatic camera motion, obstruction responses and publication of a checked view. `hybrid_orbit` verifies that the renderer keeps the matching view and rejects stale or mismatched marks.

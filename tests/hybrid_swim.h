@@ -7,7 +7,18 @@ static s8 dScnPly_cLib_calcTimer_s8(u32 addr) {
     return timer;
 }
 s8 calcPauseTimer();
-static int boards;
+static int boards, strokeStarts, bobDraws, timerUpdates;
+static int exits;
+static struct { struct { int mAirMeter, mItemSwimTimerStatus; } play; } swimGame;
+BOOL LinkMotionApi::seaChkArea(f32,f32) { return false; }
+f64 LinkMotionApi::seaCalcWave(f32,f32) { std::abort(); }
+#define lk_paStatus(on) (LinkMotionGlobals::particleStatus()=(on))
+#define mAcchGndPoly gabi::ea(static_cast<cBgS_PolyInfo*>(&mAcch.m_gnd))
+#define dBgS_ChkPolySafe_l(poly) LinkMotionApi::chkPolySafe(nullptr,poly)
+#define Player01_gameAt(addr) ((void)(addr),&swimGame)
+#define Player01_resetPriTextureAnime(...) (++exits)
+#define startRestartRoom(...) (std::abort(),false)
+#define LK_voiceStart(...) std::abort()
 static auto* shipActor = gabi::at<fopAc_ac_c>(0x1000a000);
 #define dComIfGp_getShipActor() shipActor
 #include "boarding.inc"
@@ -33,15 +44,13 @@ static void shipStep() {
 #define lkT60_endFrame(fc) ((float)(fc)->mFrame)
 #define lkT60_pass(...) false
 #define lk07_perFrame() t60::tick30()
-#define cM_rndF(...) .15f
+#define cM_rndF(...) (++bobDraws,.15f)
 #define getSwimTimerRate() 0.f
-#define changeSwimOutProc() false
 #define changeSwimUpProc() false
-#define setSwimTimerStartStop() ((void)0)
+#define setSwimTimerStartStop() (++timerUpdates)
 #define setSwimTail() ((void)0)
-#define setSwimMoveAnime(anm) ((void)(anm))
+#define setSwimMoveAnime(anm) ((void)(anm),++strokeStarts)
 #define setTextureAnime(...) std::abort()
-#define swimOutAfter(...) std::abort()
 #define seStartOnlyReverb(...) ((void)0)
 #define deleteEquipItem(...) std::abort()
 
@@ -52,18 +61,23 @@ static void beginSwim(int action,float speed) {
     p->mModeFlg = 0x40000;
     p->mNoResetFlg0 = 0x180;
     p->mAcch.m_flags = dBgS_Acch::WATER_IN;
+    p->mAcch.m_ground_h=-1e9f;
+    swimGame.play={100,1};
+    exits=0;
     p->mEquipItem = 0x100;
     p->mFrameCtrlUnder[0].mEnd = 40;
     LinkAction(p).mAnmRatioUnder[0].mpAnmFrame = gabi::at<be<float>>(0x1000b000);
     locked = eventRunning = false;
     buttonMode = 1;
     boards = ready = 0;
+    strokeStarts = bobDraws = timerUpdates = 0;
     pending = {};
     nextMode=0;
     shipActor->attention_info.flags = fopAc_Attn_ACTION_SHIP_e;
     p->mpAttnActorA = shipActor;
 }
-static void swimHalf(int phase, float stick, s16 target, bool press=false) {
+enum class River { Unchanged, Dry, Drop, Shallow, Boundary, Steep };
+static void swimHalf(int phase, float stick, s16 target, bool press=false, River water=River::Unchanged) {
     tick(phase);
     if (t60_frame_work_step()) assert(calcPauseTimer()==0);
     assert(!t60_frame_isPause([] {return int(l_timers.pauseTimer);}));
@@ -76,7 +90,52 @@ static void swimHalf(int phase, float stick, s16 target, bool press=false) {
     holdA=edgeA=press;
     p->execute();
     p->posMoveFromFootPos();
-    if (!phase) lkT60Bg::midpoint.checked(p,lkT60_frameTag(),p->mAcch.m_flags,0,false);
+    const auto before=(u32)p->mAcch.m_flags;
+    if (water!=River::Unchanged) {
+        // Supply the Acch result after movement. A river can disappear
+        // completely, drop away beneath Link, or become wadeable.
+        const bool dry=water==River::Dry;
+        p->mAcch.m_flags=dry ? 0u : dBgS_Acch::WATER_HIT;
+        const float height=dry ? -1e9f : water==River::Drop ? -31.f : 0.f;
+        reinterpret_cast<LinkMotionWater*>(&p->mAcch.m_wtr)->m_height=height;
+        if (water!=River::Drop && !dry) {
+            groundPlane=0x1000c000;
+            auto* plane=player02::plane(groundPlane);
+            plane->mNormal.y=water==River::Steep ? .49f : 1.f;
+            plane->mNormal.x=0;
+            plane->mNormal.z=std::sqrt(1.f-plane->mNormal.y*plane->mNormal.y);
+            p->mAcch.m_ground_h=water==River::Boundary ? -85.f : -84.f;
+            p->mAcch.m_flags=p->mAcch.m_flags|dBgS_Acch::WATER_IN;
+        }
+        p->setWaterY();
+    }
+    lkT60Bg::midpoint.checked(p,lkT60_frameTag(),before,0,false);
+}
+static void riverExit() {
+    for (int phase : {0,1}) for (River water : {River::Dry,River::Drop,River::Shallow,River::Boundary,River::Steep}) {
+        beginSwim(0x37,12);
+        swimHalf(0,0,0,false,phase ? water : River::Unchanged);
+        if (!phase) swimHalf(1,0,0,false,water);
+        check(p->mCurProc,0x36,0,"river wait");
+        check((u32)p->mNoResetFlg0 & 0x180,water==River::Dry ? 0x100 : 0x180,0,"river flags");
+        const bool fall=water==River::Dry || water==River::Drop;
+        const bool leave=fall || water==River::Shallow;
+        const double z=p->current.pos.z;
+        if (fault=="river" && phase && water==River::Dry) {
+            p->mNoResetFlg0=0x180;
+            p->mWaterY=0;
+        }
+        swimHalf(phase,1,0);
+        check(p->mCurProc,fall ? 0x27 : leave ? 6 : 0x37,0,"river destination");
+        check(exits,leave,0,"river exit count");
+        check(strokeStarts,!leave,0,"river stroke");
+        check(swimGame.play.mAirMeter,leave?0:100,0,"river air");
+        check(p->current.pos.y,0,0,"river height");
+        if (fall) check(p->current.pos.z,z,0,"river fall drift");
+        swimHalf(!phase,1,0);
+        check(exits,leave,0,"river double exit");
+        check(strokeStarts,!leave,0,"river stale restart");
+    }
 }
 // A request in either half freezes the following pairs. The scene
 // timer runs on the opening, and neither paused half dispatches Link.
@@ -158,7 +217,66 @@ static void stoppedBoarding() {
                     "delivery request=%d press=%d after=%d",request,press,after);
     }
 }
+static void restartSwim() {
+    for (int phase : {0,1}) for (bool board : {false,true}) {
+        beginSwim(0x37,12);
+        swimHalf(0,0,0);
+        if (!phase) swimHalf(1,0,0);
+        assert(p->mCurProc==0x36 && p->mNormalSpeed==12 && !strokeStarts);
+        const double z=p->current.pos.z;
+        const int timers=timerUpdates, draws=bobDraws;
+        if (board) {
+            p->mpAttnEntryA=0x10009000;
+            gabi::at<Link07::AttentionEntry>(p->mpAttnEntryA)->mType=7;
+        }
+        if (phase && fault=="swim-hold") hybridLink::wwhd_fork_swim()->waiting=nullptr;
+        swimHalf(phase,1,0,board);
+        check(p->mCurProc,board?0x86:0x37,0,"swim restart destination");
+        check(boards,board,0,"boarding priority");
+        check(strokeStarts,!board,0,"stroke entry");
+        if (phase) {
+            check(bobDraws,draws,0,"held bob");
+            check(timerUpdates,timers,0,"held timer");
+        }
+        if (!board) {
+            check(p->current.pos.z,z+7.125,0,"restart travel");
+            check(p->speed.z,13.5,0,"restart velocity");
+        }
+        swimHalf(!phase,1,0);
+        check(strokeStarts,!board,0,"repeat stroke");
+        check(boards,board,0,"repeat boarding");
+        if (!board) {
+            check(p->current.pos.z,z+15,0,"restart endpoint");
+            check(p->speed.z,15,0,"restart final speed");
+        }
+    }
+    for (int cancel=0;cancel<8;++cancel) {
+        beginSwim(0x37,12);
+        swimHalf(0,0,0);
+        if (cancel==0) locked=true;
+        if (cancel==1) eventRunning=true;
+        if (cancel==2) p->mDemo.mDemoType=1;
+        if (cancel==3) p->mNoResetFlg0=0x80;
+        if (cancel==4) p->mAcch.m_flags=dBgS_Acch::WATER_IN|dBgS_Acch::WALL_HIT;
+        if (cancel==5) p->mBsPcId=p->mBsPcId+1;
+        if (cancel==7) {
+            p->mAcch.m_flags=dBgS_Acch::WATER_IN|dBgS_Acch::WALL_HIT;
+            lkT60Bg::midpoint.checked(p,lkT60_frameTag(),dBgS_Acch::WATER_IN,0,false);
+        }
+        swimHalf(1,cancel==6?.05f:1.f,0);
+        check(p->mCurProc,0x36,0,"cancelled restart");
+        check(strokeStarts,0,0,"cancelled animation");
+        locked=eventRunning=false;
+        p->mDemo.mDemoType=0;
+        p->mNoResetFlg0=0x180;
+        p->mAcch.m_flags=dBgS_Acch::WATER_IN;
+        swimHalf(0,1,0);
+        check(strokeStarts,1,0,"fresh restart");
+    }
+}
 static void swimChecks() {
+    riverExit();
+    restartSwim();
     stoppedBoarding();
     menuSwim();
     stoppedSwim();

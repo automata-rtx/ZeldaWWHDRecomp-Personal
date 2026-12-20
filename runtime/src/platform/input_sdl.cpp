@@ -1452,8 +1452,7 @@ void update(){
 #if WWHD_DECOMP
  // FORK: controller eligibility includes background play. Keyboard focus is unrelated.
  if (fork::hybrid::active())
-     g_hybridButtons.sample(fork::hybrid::epoch(), SDL_GetTicks(), state.buttons,
-                            (live || phone_live) && !captured && !g_done);
+     g_hybridButtons.sample(SDL_GetTicks(), state, (live || phone_live) && !captured && !g_done);
 #endif
  if(!overlay::blocks_input()&&!getenv("WWHD_NO_HOST_INPUT")){motion::poll_recalibrate(game,g_keys);screenshot::poll_controller(game);}
 }
@@ -1742,7 +1741,7 @@ PadState read() {
 #if WWHD_DECOMP
     if (fork::hybrid::active() && !no_host) {
         if (!g_done && !overlay::blocks_input())
-            s.buttons = g_hybridButtons.take(fork::hybrid::epoch(), SDL_GetTicks(), s.buttons, t60::steps_run());
+            g_hybridButtons.take(SDL_GetTicks(), s);
         else g_hybridButtons = {};
     }
 #endif

@@ -59,6 +59,7 @@
 #include "t60/t60_particles.h"  // (true 60: the particle calc on every step)
 #include "t60/t60.h"  // (t60::tick30: WWHD_T60_PTCL_TRACE)
 #include "t60/t60_draw.h"  // (t60::draw::words_owns)
+extern "C" unsigned wwhd_fork_hybrid(); // FORK: the simulation pair can outlive an F1 change
 #endif
 #include "fork/sea_sky_t60.h"  // FORK: sea and sky under true logic (docs/fork/hfr-sky-sea.md F1-F3)
 
@@ -1246,6 +1247,19 @@ extern "C" void f_021625DC_orig(Cpu*); // daHo_packet_c upload (KoRL sail)
 extern "C" void hook_021625DC(Cpu* c) {
     gpu_set(c, kGpuSetGridSail);
     const uint32_t p = c->r[3];
+#if WWHD_DECOMP
+    // FORK: daGrid_c::_draw brackets this upload with grid_t60::drawBegin/End.
+    // The packet already contains the displayed matrix, positions and normals,
+    // even on a fractional record pass. Never seed fallback history from it.
+    const uint32_t owner = t60::draw::drawing();
+    if (wwhd_t60_steps == 2 && owner && p == owner + 0x3BC && wwhd_fork_hybrid() &&
+        t60::draw::words_owns(owner)) {
+        const uint64_t key = (uint64_t(kGridSail) << 32) | p;
+        g_packet_poses.erase(key);
+        g_packet_before.erase(key);
+        return f_021625DC_orig(c);
+    }
+#endif
     cloth_packet(c, kGridSail, f_021625DC_orig, {{p+0xAC, 12, true}, {p+0xE0, 85*3*3}});
 }
 extern "C" void f_0245F638_orig(Cpu*); // pirate ship sail upload

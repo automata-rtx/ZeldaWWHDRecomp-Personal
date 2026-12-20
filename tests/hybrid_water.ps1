@@ -19,6 +19,7 @@ foreach ($unit in 'obj_tide','ship','ship_exec','player_main_02') {
     & $Compiler @flags -Wno-invalid-offsetof -Wno-deprecated-anon-enum-enum-conversion -fsyntax-only "$out/$unit.cpp"
     if ($LASTEXITCODE) { throw "$unit syntax failed" }
 }
+$units['player_main_06']=Get-Content -Raw "$src/d/actor/d_a_player_main_06.cpp"
 $units['arc']=Get-Content -Raw "$src/f_op/f_op_actor_mng_2.cpp"
 $units['ease']=Get-Content -Raw "$src/SSystem/SComponent/c_lib.cpp"
 $units['anim']=Get-Content -Raw "$src/J3DAnimation.cpp"
@@ -67,6 +68,17 @@ function Export-WaterBody($unit,$name) {
 & {
     Export-WaterSource player_main_02 '^    const u32 rideFlags = .*?(?=^    if \(LK_underIdx\(\) == player02::dRes_INDEX_LKANM_BCK_SHIP_JUMP2_e)'
 } | Set-Content "$out/rider.inc"
+Export-WaterSource player_main_02 '^    sailing::RideEvents::tilt\(this, sh, .*?^    \}\);' | Set-Content "$out/tilt.inc"
+& {
+    'static s16 damp(be<s16>* pValue,s32 target,s32 scale,s32 maxStep,s32 minStep) { CHECK(t60::dt()==1);'
+    $angle=Export-WaterBody ease cLib_addCalcAngleS
+    $angle.Substring($angle.IndexOf('    s32 x = *pValue;'))
+} | Set-Content "$out/damp.inc"
+& {
+    Export-WaterBody player_main_02 daPy_lk_c::initShipRideUseItem
+    Export-WaterBody player_main_06 daPy_lk_c::dProcBossWarp_init
+    Export-WaterBody player_main_06 daPy_lk_c::dProcBossWarp
+} | ForEach-Object { $_.Replace('daPy_lk_c::','Passenger::') } | Set-Content "$out/warp.inc"
 & {
     # Hybrid's tiller uses the native integer chase under Ship60Dt1.
     'static s16 turnChase(be<s16>* pValue,s32 target,s32 scale,s32 maxStep,s32 minStep) { CHECK(t60::dt()==1);'

@@ -21,12 +21,21 @@
 #include "input.h"
 #include "motion.h"
 #include "runtime.h"
+#if defined(_WIN32) || WWHD_DECOMP
+#include "../fork/scope_aim.h"
+#endif
 
 // 02618604 (orientation), right after `bl 0271FC30` (the Options > Gyro switch, options +5): r3 = 1 when on
 extern "C" void site_02618634(Cpu* c) {
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::orientationAllowed = false;
+#endif
     c->r[3] = motion::game_gyro_switch(c->r[3] != 0) ? 1 : 0;
 }
 // 02618604 (orientation), right after `bl 02617AE4` (is the mode 0?): r3 = its answer
 extern "C" void site_0261864C(Cpu* c) {
     if (c->r[3] != 0 && input::pro_controller() && motion::drives_gamepad()) c->r[3] = 0;
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::orientationAllowed = c->r[3] == 0;
+#endif
 }

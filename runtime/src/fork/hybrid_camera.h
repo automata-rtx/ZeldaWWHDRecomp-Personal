@@ -26,12 +26,31 @@ struct Observation {
     uint32_t body = 0;
     Sample sample;
     Pair gyroScale; // degrees per radian, with the current style's zoom
-    bool mouse = false;
+    bool mouse = false, precision = false;
+    // Exact direction before the game adds a short eye vector to a large sea
+    // coordinate. Use only if the final view survived collision unchanged.
+    Pair scopeAngle;
+    float scopeEye[3]{}, scopeCenter[3]{};
+    bool scopeView(const float* eye, const float* center, unsigned message, unsigned hud) const {
+        if (!precision || mouse || sample.view != View::aim || hud != 11 || (message && message != 11))
+            return false;
+        for (int i = 0; i < 3; ++i)
+            if (eye[i] != scopeEye[i] || center[i] != scopeCenter[i]) return false;
+        return true;
+    }
     bool matches(unsigned e, uint64_t t, uint32_t b) const {
         return epoch == e && tick == t && body == b;
     }
 };
 inline Observation observed;
+// The second camera can execute before either draws. Retain the two
+// precision observations separately, keyed by the same physical tick.
+inline Observation scopes[2];
+inline const Observation& forCamera(unsigned epoch, uint64_t tick, uint32_t body) {
+    for (const auto& o : scopes)
+        if (o.precision && o.matches(epoch,tick,body)) return o;
+    return observed;
+}
 // A mapped, centred stick is a release. No host sample (e.g. a scripted
 // route) supplies no evidence of a release or of a pending relative turn.
 std::optional<Sample> live(const Observation& real);
@@ -116,7 +135,7 @@ struct State {
     // Called on the aligned draw copy. Aim pivots at the eye,
     // free look at the centre. Preserve the aligned radius, bank and FOV.
     bool apply(float* eye, float* center, const Sample& real, const std::optional<Sample>& now,
-               double world, double display, float weight) const {
+               double world, double display, float weight, bool preciseScope = false) const {
         if (!ready || !(weight > 0) || !(world >= time - 1.25 && world <= time)) return false;
         const Pair a = direction(eye, center);
         const float yaw = wrap(last.x - a.x), pitch = last.y - a.y;
@@ -125,8 +144,11 @@ struct State {
         const float u = (a.x + weight * (yaw + dAngle.x)) * rad;
         const float v = (a.y + weight * (pitch + dAngle.y)) * rad;
         if (!(std::abs(v) < 87*rad)) return false;
-        const float r = std::hypot(eye[0]-center[0], eye[1]-center[1], eye[2]-center[2]);
+        float r = std::hypot(eye[0]-center[0], eye[1]-center[1], eye[2]-center[2]);
         if (!(r > .001f && std::isfinite(r))) return false;
+        // Only the temporary look-at ray. At sea a world coordinate's float
+        // spacing can exceed the entire turn on a short first-person radius.
+        if (preciseScope && view == View::aim) r = std::max(r, 32768.f);
         const float d[] = {-r*std::cos(v)*std::sin(u), r*std::sin(v), r*std::cos(v)*std::cos(u)};
         for (int i=0; i<3; ++i) {
             if (view == View::aim) center[i] = eye[i] - d[i];

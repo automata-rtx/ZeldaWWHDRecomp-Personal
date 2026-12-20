@@ -5,12 +5,12 @@
 #
 # Usage (Git Bash): tools/fork/build-windows.sh [runtime|decomp|package|all]   (default: all)
 # Env: WWHD_TC   toolchain folder (default F:/DevelopmentProjects/wwhd-toolchain; see docs/fork/build.md)
-#      WWHD_DEV  dev install folder the package is unpacked into (default F:/DevelopmentProjects/WWHD-dev)
+#      WWHD_DEV  dev install folder the package is unpacked into (default F:/DevelopmentProjects/WWHD-upstream)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT="$(pwd -W 2>/dev/null || pwd)"
 TC="${WWHD_TC:-F:/DevelopmentProjects/wwhd-toolchain}"
-DEV="${WWHD_DEV:-F:/DevelopmentProjects/WWHD-dev}"
+DEV="${WWHD_DEV:-F:/DevelopmentProjects/WWHD-upstream}"
 LLVM="$TC/llvm-mingw-20260922-ucrt-x86_64"
 TRIPLE=x86_64-w64-mingw32
 VERSION="$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)-fork.$(git rev-parse --short HEAD)"

@@ -3555,16 +3555,7 @@ bool t60_frame_work_pass() {
 }
 // True 60 fps input: the controller reads the GamePad at the start of every pass that runs a logic step
 bool t60_input_step() {
-    if (!enabled()) return true;
-    if (t60::selected_n() <= 1) return !g_hold_next;  // (N = 1, see t60_input_pass)
-    const bool read = t60::next_pass_step(true, g_hold_next, g_hold_next ? g_phase + 1 : 0, g_step_n + 1);
-    // FORK: ControllerManager asks before the pass driver. Wait once on
-    // this absolute deadline so VPAD and KPAD see the physical clock too.
-    if (read && hybrid_on() && hybridClock.initialized && !g_in_frame) {
-        hybrid_wait(hybridClock.nextInput(g_hold_next));
-        fork::hybrid::inputTick.store(t60::steps_run() + 1, std::memory_order_relaxed);
-    }
-    return read;
+    return hybridClock.inputStep(enabled(), g_hold_next, g_phase, g_step_n + 1, g_in_frame, hybrid_wait);
 }
 // test aid WWHD_T60_TEST_INPUT_STEP: the controller read's step position in its frame (t60.h)
 double input_step_offset() {

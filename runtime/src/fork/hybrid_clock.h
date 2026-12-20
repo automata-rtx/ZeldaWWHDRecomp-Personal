@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "hybrid.h"
+#include "../t60/t60.h"
 #include <numeric>
 
 namespace fork::hybrid {
@@ -79,6 +80,20 @@ struct Clock {
     // the *picture* grid by its minimum positive phase so the earliest
     // presentation coincides with its update. Never shift the input clock.
     int64_t nextInput(bool hold) const { return origin + (hold ? period / 2 : period); }
+    // ControllerManager runs before pass_begin. Predict the same step as
+    // dispatch, including unpaced reads and a single-step scene fallback.
+    template<class Wait>
+    bool inputStep(bool interpolating, bool hold, int phase, int passes, bool inFrame, Wait wait) const {
+        const bool multi = interpolating && t60::selected_n() > 1;
+        const bool read = multi ? t60::next_pass_step(true, hold, hold ? phase + 1 : 0, passes)
+                                : !interpolating || !hold;
+        if (read && active() && !inFrame) {
+            if (multi && initialized) wait(nextInput(hold));
+            const bool half = multi && (hold || !t60::next_pass_first(true, false, 0, passes));
+            beginInput(t60::steps_run() + 1, half);
+        }
+        return read;
+    }
     int64_t release = 0;
     int64_t dispatch(int64_t due, int slot, const Window& w) {
         const int quantum = std::gcd(60, w.rate);

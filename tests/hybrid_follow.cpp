@@ -21,6 +21,8 @@ static unsigned observedKey, observedStamp;
 extern "C" void wwhd_t60_latch_set(u32 key,u32 stamp){ observedKey=key; observedStamp=stamp; }
 extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" float wwhd_fork_camera_delta() { return mode==1 ? .5f : 0; }
+static unsigned scopeBody;
+extern "C" unsigned wwhd_fork_scope_live(u32 address) { return address == scopeBody; }
 static std::string_view fault;
 #define CHECK(test) do { if (!(test)) { std::printf("Failed %.*s line %d: %s\n",int(fault.size()),fault.data(),__LINE__,#test); std::exit(1); } } while (0)
 struct View : dCamera_c {
@@ -326,17 +328,20 @@ static void views() {
             wwhd_t60_cam_follow_picture(cam);
         }
     }
-    for (u32 alg : {4u,10u}) for (float stick : {0.f,.8f}) {
+    for (u32 alg : {4u,10u}) for (float stick : {0.f,.8f}) for (u32 owner : {0u,body,body+8}) {
         reset(alg);
+        scopeBody=owner;
         wwhd_t60_pad.stick[2]=stick;
         step(false); whole::checkedView(c,alg);
         CHECK(observedStamp!=t60_step_counter());
         CHECK(!whole::g_followWhole().tracking);
-        CHECK(whole::g_followWhole().follow==(alg==4 && stick==0));
+        const bool restore = alg==4 && stick==0 && owner!=body;
+        CHECK(whole::g_followWhole().follow==restore);
+        scopeBody=0; // changing ownership must not alter the closing step
         wwhd_t60_pad.stick[2]=0;
         ++wwhd_t60_step_counter;
         wwhd_t60_tick30=1; wwhd_t60_first=0;
-        CHECK(whole::wholeOnTick30(c,com)==(alg==4 && stick==0));
+        CHECK(whole::wholeOnTick30(c,com)==restore);
     }
     for (unsigned m : {0u,2u}) {
         mode=m;

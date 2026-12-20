@@ -2,6 +2,12 @@
 
 A branch check executes extracted actor code with controlled inputs. A path check also compares motion against independent geometry or elapsed time. Neither establishes an integrated encounter pass.
 
+## Gohma entry
+
+`M_DragB` start 0 places Link outside the intro radius before `BS_SHUTTER_START` walks him through the door. Both orders resolve to priority 255. If Gohma queues first, the shutter can retry on the same update that ends the intro. Link can miss the idle update that clears his original demo mode in `setDemoData`. The door waits for Link's dash completion (flag 1115) before closing, so a stalled dash can leave the camera on the doorway.
+
+Hybrid's `gohmaShutterPending` defers new requests during mode-6 player creation and start event 207. It checks the current distance again after completion or cancellation. Accepted intros still release normally. The floor-exit guard is separate. The queue race is reproducible offline. The precise cut in the reported freeze and whether it also occurs in stock remain unconfirmed.
+
 ## Implementation and evidence
 
 Sources are under `decomp/wwhd_src/d/actor/d_a_*.cpp`. The shared actor header `include/d/actor/d_a_bmd_btd_hybrid.h` supplies interval anchors, protection clocks and the closing decision scope. Midpoints run before the whole-frame guard. Morph play and calc publish joint matrices and callback outputs. The controller and blend inputs retain their origin for native pre-play tests at close. Several steering and spring solvers also use their original inputs at close. External writes to those inputs between solves need tracing.

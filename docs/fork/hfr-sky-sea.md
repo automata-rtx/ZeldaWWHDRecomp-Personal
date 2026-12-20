@@ -36,6 +36,35 @@ For tide surfaces, `d_a_obj_tide.cpp` updates eligible collision meshes
 between script decisions. Test reversing a Tower switch, including the
 last animation step. Rescue timers and scripted transitions still run once.
 
+## King of Red Lions sail
+
+The ship places the mast and writes the sail angle, furl and wind commands.
+In paired Hybrid, `daGrid_c::_execute` (profile 0xAB) calls `ho_move` on
+both steps while the sail is deployed. It regenerates all 85 points and the
+front and back normals from a rest mesh, waves, twist and wind. Legacy
+True logic retains its extrapolated intermediate picture.
+
+[`d_a_grid_hybrid.h`](../../decomp/wwhd_src/include/d/actor/d_a_grid_hybrid.h)
+keeps the starting angles, phase, gains and opacity for one pair. Each
+evaluation uses live inputs. The midpoint takes half the original bounded
+change. The closing step uses the full interval from the same start,
+including odd angular remainders. The amplitude wave trails the ripple by
+one original interval. The stock smoothing helpers already adapt to step
+length, so the sail requests their full increment before taking its share.
+Opening and sail-switch counters spend one count per pair. Twice the
+decrements would halve the effect duration.
+
+`grid_t60::drawBegin` sends position and normal arrays as
+`kFloats | kUnitVecs`. The old frame-end blend would discard the new
+midpoint. `t60_draw.cpp` uses adjacent samples, normalizes both faces and
+resets incompatible history. `hook_021625DC` follows the simulation's
+current pair through F1 changes and uploads the result once.
+
+For playtesting, compare both sails while raising, turning across the wind
+and furling. Watch the edge against the mast and the light across the fabric.
+Check switching Hybrid during a turn. The [offline fixtures](../../tests/hybrid_actor_validation.md#ground-controls-and-sailing)
+use a synthetic mesh and simulated GPU services.
+
 ## Camera release
 
 The orbit uses recent stick input while the scene can be several steps

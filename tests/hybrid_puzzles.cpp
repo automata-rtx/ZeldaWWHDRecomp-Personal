@@ -31,6 +31,9 @@ static u32 frame, mode, nextId = 10;
 struct Place { cXyz pos{}; int roomNo = 4; struct { s16 y{}; } angle{}; };
 struct fopAc_ac_c {
     u32 mBsPcId = ++nextId;
+    int mProcName = 0xa8;
+    u32 __vtbl = 0;
+    cXyz scale{1,1,1};
     int mProfName = 0xa8;
     u32 mParameters = 0x0dff17ff;
     Place home, current, old;
@@ -40,7 +43,7 @@ struct fopAc_ac_c {
         bool checkCommandDemoAccrpt() { return accept || mCommand == 2; }
         void onCondition(int) {}
     } eventInfo;
-} player;
+} player, vessel;
 static fopAc_ac_c* requester;
 
 namespace gabi {
@@ -60,13 +63,14 @@ template<class T> T* at(u32 a) {
     if constexpr (std::is_same_v<T,float>) if (a == 0x1000) return &player.current.pos.x;
     if constexpr (std::is_same_v<T,cXyz>) if (a == 0x2314) return &player.current.pos;
     if constexpr (std::is_same_v<T,fopAc_ac_c>) {
+        if (a == 0x4000) return &vessel;
         if (a == 0x2000) return &player;
         if (a == 0x1000) return requester;
         if (!a) return nullptr;
     }
     CHECK(false);
 }
-u32 ea(const void* a) { return a == &player ? 0x2000 : 0x1000; }
+u32 ea(const void* a) { return !a ? 0 : a == &player ? 0x2000 : a == &vessel ? 0x4000 : 0x1000; }
 u32 guest_addr(const char*) { return 17; }
 float fadds_ppc(float a,float b) { return a+b; }
 float fmuls_ppc(float a,float b) { return a*b; }
@@ -255,6 +259,7 @@ void onSwitch(daTag_Event_c* a,int bit) { dComIfGs_onSwitch(bit,a->current.roomN
 }
 #include "puzzles.inc"
 #include "hybrid_puzzles_contacts.h"
+#include "hybrid_puzzles_entries.h"
 
 static void crestChecks(int phase) {
     constexpr int songs[] = {0,1,5,2,3,4};
@@ -567,6 +572,7 @@ static void controls() {
     }
 }
 int main(int argc, char** argv) {
+    if (argc == 2 && !std::strcmp(argv[1],"entries")) return entries::checks();
     if (argc == 2 && std::strcmp(argv[1],"actors")) return contactChecks(argv[1]);
     for (int phase : {0,1}) {
         crestChecks(phase);

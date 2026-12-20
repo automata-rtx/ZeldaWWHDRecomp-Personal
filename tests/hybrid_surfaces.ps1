@@ -23,6 +23,7 @@ try {
     Export-ActorFunction d/actor/d_a_obj_ferris 'void Act_c::rot_mng()' rotation
     Export-ActorFunction d/actor/d_a_leaflift 's32 daLlift_c::_execute()' leaf
     Export-ActorFunction d/actor/d_a_leaflift 's32 daLlift_c::MoveDownLift()' descent
+    Export-ActorFunction d/actor/d_a_leaflift 'static void rideCallBack(dBgW* bg,' leafRide
     Export-ActorFunction SSystem/SComponent/c_lib 'f32 cLib_addCalc(' chase
     Export-ActorFunction SSystem/SComponent/c_lib 'void cLib_addCalc2(' ease
     Export-ActorFunction d/actor/d_a_obj_balancelift 'void daBalancelift_c::calc_weight()' weight

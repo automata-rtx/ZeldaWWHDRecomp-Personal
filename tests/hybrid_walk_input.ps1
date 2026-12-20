@@ -1,11 +1,11 @@
-# Real Link procedures with supplied engine services, level-ground toe samples and a fixed swim phase.
+# Real Link procedures with supplied engine services, toe samples, ground planes and a fixed swim phase.
 param(
     [string]$Compiler = 'F:/DevelopmentProjects/wwhd-toolchain/llvm-mingw-20260922-ucrt-x86_64/bin/clang++.exe',
     [string]$Python = 'python',
     [switch]$NegativeControls
 )
 $ErrorActionPreference = 'Stop'
-# Inspect each exit code explicitly, including the four fault injections.
+# Inspect each exit code explicitly, including the fault injections.
 $PSNativeCommandUseErrorActionPreference = $false
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
@@ -30,6 +30,13 @@ try {
         Export-WalkCode '04b' '^static inline f32 cLib_addCalc_l\(.*?^\}'
         Export-WalkCode '04b' '^void daPy_lk_c::setNormalSpeedF\(.*?^\}'
         '#ifdef WALK_DRIVER'
+        Export-WalkCode '05' '^static uint32_t s_lk05AjSpeedFirst .*?^#endif'
+        Export-WalkCode lib '^#define T60_STEP\(step\).*?^static inline f32 t60ArriveSlack\(.*?^\}'
+        Export-WalkCode lib '^s32 cLib_chaseF\(.*?^\}'
+        Export-WalkCode main '^int daPy_lk_c::getDirectionFromCurrentAngle\(.*?^\}'
+        # The actual input and chase through the last write of mNormalSpeed.
+        Export-WalkCode '05' '^BOOL daPy_lk_c::procAutoJump\(\) \{.*?(?=^    checkNextActionItemFly\(\);)'
+        '    return TRUE; }'
         Export-WalkCode '04b' '^struct LkT60ShapeSnap .*?^static LkT60ShapeSnap g_lkT60ShapeSnap;'
         Export-WalkCode '04b' '^static bool lk_walkStep\(.*?^\}'
         Export-WalkCode '04b' '^namespace hybridLink \{\s+extern "C" .*?wwhd_fork_walk\(\).*?^\}\s*\}(?=\s*#endif)'
@@ -42,16 +49,17 @@ try {
         '#else'
         Export-WalkCode '03' '^static inline void forkDodgeRemainder\(.*?^static inline void forkNoteHop\(.*?^\}'
         Export-WalkCode '03' '^static inline f32 lk_fmaddsD\(.*?^\}'
+        Export-WalkCode '02' '^s16 daPy_lk_c::getGroundAngle\(.*?^\}'
         'void daPy_lk_c::posMoveFromFootPos() { const float dt = t60::dt(); double step = toe;'
         Export-WalkCode '03' '^    auto& walk = .*?;.*?^    if \(stopped\) r = 0;'
-        Export-WalkCode '03' '^    const float oldForward = part.*?(?=^    /\* true60 \(d_a_player_footga)'
+        Export-WalkCode '03' '^    const float oldForward = part.*?^    lkT60_footGaEnd\(.*?;'
         Export-WalkCode '03' '^    float strokeDx = .*?\s+s32 proc = mCurProc;\s+speedF = v;'
         Export-WalkCode '03' '^        if \(proc == LinkMotionConstants::daPyProc_SWIM_MOVE_e\) \{.*?^        \}(?= else if \(proc == LinkMotionConstants::daPyProc_CUT_ROLL_e)'
         '        else {'
         Export-WalkCode '03' '^            u16 ay = part .*?(?=^    z0 = )'
         Export-WalkCode '03' '^    const float strokeX = stroke .*?^        current.pos.z = q\[2\];'
         '    }'
-        Export-WalkCode '03' '^    if \(stroke\) \{\s+speed.x = strokeX;.*?^    if \(part\) \{\s+speed.x = \(mOldSpeed.x .*?^    \}'
+        Export-WalkCode '03' '^    if \(adjust\) \{\s+speed.x = actualX;.*?^    if \(part\) \{\s+speed.x = \(mOldSpeed.x .*?^    \}'
         '    mOldSpeed.copy(speed); }'
         '#endif'
     } | Set-Content "$out/walk.inc" -Encoding UTF8
@@ -92,9 +100,11 @@ try {
         Export-WalkCode '03' '^        setDoStatus\(\);\s+// HD: the GameCube.*?^        if \(orderTalk\(\)\) \{.*?^        \}'
         Export-WalkCode '03' '^    if \(mItemTrigger & 1\) \{\s+if \(dComIfGp_getDoStatus\(\) == 0x12.*?^    \}'
         '    return false; }'
-        Export-WalkCode '03' '^BOOL daPy_lk_c::checkNextMode\(.*?^    \}(?= else \{\s+mDirection = 4;)'
-        '    else return false;'
-        Export-WalkCode '03' '^    if \(!r\) \{\s+r = checkJumpFlower\(\);.*?^\}'
+        '#define procWaitTurn_init(...) (std::abort(),false)'
+        '#define procMoveTurn_init(...) (std::abort(),false)'
+        '#define procSlip_init(...) (std::abort(),false)'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::checkNextMode\(.*?^\}'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::procMove_init\(.*?^\}'
         foreach ($fn in 'procAtnActorMove_init','procAtnMove_init','procSideStep_init','procBackJump_init','procFrontRoll_init') {
             Export-WalkCode '03' "^BOOL daPy_lk_c::$fn\(.*?^\}"
         }
@@ -106,8 +116,21 @@ try {
         Export-WalkCode '04b' '^void daPy_lk_c::setSpeedAndAngleAtn\(.*?^BOOL daPy_lk_c::procAtnMove\(.*?^\}'
         Export-WalkCode '04b' '^static bool g_lkT60AtnMoveCall .*?^BOOL daPy_lk_c::procAtnActorMove\(.*?^\}'
         Export-WalkCode '05' '^BOOL daPy_lk_c::procSideStep\(.*?^\}'
+        '#define linkCopyPositionWords(...) ((void)0)'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::procAutoJump_init\(.*?^\}'
+        '#undef linkCopyPositionWords'
         (Export-WalkCode '07' '^void daPy_lk_c::setSpeedAndAngleSwim\(.*?^\}').Replace('Link07::gameInfo()->play.mEvtCtrl.mMode == 0','!eventRunning')
         Export-WalkCode '07' '^BOOL daPy_lk_c::checkNextModeSwim\(.*?^\}'
+        Export-WalkCode '03' '^void daPy_lk_c::setWaterY\(.*?^\}'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::checkSwimFallCheck\(.*?^\}'
+        (Export-WalkCode '01' '^void daPy_lk_c::swimOutAfter\(.*?^\}').Replace('dComIfGp_ea()', '0')
+        (Export-WalkCode '07' '^BOOL daPy_lk_c::changeSwimOutProc\(.*?^\}').Replace('Link07::gameInfo()->play','swimGame.play')
+        '#undef setTextureAnime'
+        '#define setTextureAnime(...) ((void)0)'
+        '#define resetSeAnime() ((void)0)'
+        Export-WalkCode '03' '^BOOL daPy_lk_c::procFall_init\(.*?^\}'
+        '#undef setTextureAnime'
+        '#define setTextureAnime(...) std::abort()'
         Export-WalkCode '07' '^BOOL daPy_lk_c::procSwimWait\(.*?^\}'
         Export-WalkCode '07' '^BOOL daPy_lk_c::procSwimMove\(.*?^\}'
         Export-WalkCode '04b' '^BOOL daPy_lk_c::procSwimMove_init\(.*?^\}'
@@ -133,7 +156,7 @@ try {
     if ($LASTEXITCODE) { throw 'Walk compilation failed' }
     $missed = @()
     if ($NegativeControls) {
-        foreach ($fault in 'held','whole','steer','clip') {
+        foreach ($fault in 'held','whole','steer','clip','recompute','short','slope','air-hold','air-chord','roof','swim-hold','river') {
             & "./$out/walk.exe" $fault
             if ($LASTEXITCODE -ne 3) { $missed += $fault }
         }

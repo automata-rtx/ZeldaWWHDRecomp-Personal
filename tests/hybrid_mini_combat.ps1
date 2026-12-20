@@ -65,6 +65,7 @@ for actor in sys.argv[2:]:
         Export-MiniPath gm 'struct GmEffects .*?^\};'
         Export-MiniPath gm 'static inline void gm_zeroWingPhases\([^;]*?\) \{.*?^\}'
         Export-MiniPath gm 'static void gm_emit\(.*?^\}'
+        Export-MiniPath gm 'static void gm_countProtection\(.*?^\}'
         Export-MiniPath gm 'static BOOL gm_bodyHit\(.*?^\}'
         Export-MiniPath gm 'BOOL ks_set_rtn\(.*?^\}'
         Export-MiniPath gm 'static void gm_wallMotion\(.*?^\}'
@@ -94,6 +95,7 @@ for actor in sys.argv[2:]:
         Export-MiniPath gm 'static void gm_command\(.*?^\}'
         Export-MiniPath gm 'static void gm_finish\(.*?^\}'
         Export-MiniPath gm 'static bool gm_begin\(.*?^\}'
+        Export-MiniPath gm 'BOOL daGM_Execute\(.*?^\}'
     } | Set-Content "$out/gm.inc"
     & {
         if ($MothulaOnly) { return }

@@ -8,6 +8,8 @@
 using gabi::be;
 #include "d/actor/d_a_dr_t60.h"
 #include "d/actor/d_a_dr2_t60.h"
+#include "d/actor/d_a_bb_t60.h"
+#include "d/t60_npc.h"
 #include "d/fork_hybrid.h"
 #include "fork/hybrid.h"
 #include "fork/hybrid_camera.h"
@@ -20,7 +22,7 @@ constexpr u32 actor = 0x11000000, model = actor + 0x1000, joints = actor + 0x200
 constexpr int tongue = 0x20, n = tongue + 1;
 static double stepTime, worldTime;
 static unsigned passes, plays, calcs, lights, views, uploads;
-static float drawn, uploaded, tailDrawn;
+static float drawn, uploaded, tailDrawn, drawnRoot;
 static double maxError, maxTailError;
 
 // Step driver and unrelated services referenced by t60_draw.cpp.
@@ -30,7 +32,8 @@ float wwhd_t60_dt;
 u32 wwhd_t60_tick30, wwhd_t60_steps = 2, wwhd_t60_first, wwhd_t60_step_counter, wwhd_t60_frame;
 int wwhd_t60_test_convert, wwhd_t60_test_unconvert;
 T60Pad wwhd_t60_pad;
-int wwhd_t60_proc_converted(int p) { return t60_converted(p); }
+int wwhd_fork_hlift_profile() { return 0; }
+#include "converted.inc"
 int wwhd_t60_test_converted(int) { return 0; }
 int wwhd_t60_test_unconverted(int) { return 0; }
 int t60_parse_convert_list(const char*, int*, int) { return 0; }
@@ -70,7 +73,7 @@ using pacing::lerp_f;
 std::mutex g_ubo_mu;
 std::unordered_map<u32, u32> g_ubo_done;
 double t60_world_time() { return worldTime; }
-void f_027F55FC_orig(Cpu*) { ++views; drawn = live(); }
+void f_027F55FC_orig(Cpu*) { ++views; drawn = live(); drawnRoot = ldf32(matrices + 12); }
 void f_027F5018_orig(Cpu*) { ++uploads; uploaded = live(); }
 void blend_world_matrix(const float*, const float*, float*, float);
 #include "model.inc"
@@ -154,8 +157,21 @@ void yuka_draw(dr2_class*) {}
 #include "boss.inc"
 }
 
+static u32 id;
+static void beginPass(int frame, bool close, bool mid) {
+    fork::hybrid::gamePass = close || mid;
+    wwhd_t60_tick30 = close;
+    wwhd_t60_first = mid;
+    t60::draw::pass_start(++passes);
+    if (close || mid) {
+        stepTime = frame + (mid ? .5 : 0.);
+        ++wwhd_t60_step_counter;
+        if (mid) ++wwhd_t60_frame;
+        st32(0x101ff558, wwhd_t60_frame);
+    }
+}
+
 static void run(int cap, bool boss, bool control = false) {
-    static u32 id;
     auto* dr = gabi::at<dr_class>(actor);
     st32(actor + 4, ++id); // same actor and joint storage, fresh process
     st16(actor + 0xe, boss ? 0xdf : 0xde);
@@ -178,16 +194,9 @@ static void run(int cap, bool boss, bool control = false) {
         win.plan(cap, remainder);
         for (int slot = 0; slot < win.count; ++slot) {
             const bool close = slot == 0, mid = slot == win.middle;
-            fork::hybrid::gamePass = close || mid;
-            wwhd_t60_tick30 = close;
-            wwhd_t60_first = mid;
             worldTime = frame - 1 + double(win.fraction(slot));
-            t60::draw::pass_start(++passes);
+            beginPass(frame, close, mid);
             if (close || mid) {
-                stepTime = frame + (mid ? .5 : 0.);
-                ++wwhd_t60_step_counter;
-                if (mid) ++wwhd_t60_frame;
-                st32(0x101ff558, wwhd_t60_frame);
                 wwhd_t60_dt = .5f;
                 // Negative control deliberately publishes the unchanged body as
                 // a real midpoint before the actor can mark it as a picture.
@@ -244,6 +253,156 @@ static void run(int cap, bool boss, bool control = false) {
     wwhd_t60_steps = 2;
 }
 
+// No draw-side renewal. Use the guard operations of Kamome, WBird and
+// Kargaroc. Model the Hyoi gull switching to per-step flight and back.
+struct kamome_class;
+struct daWbird_c;
+constexpr u32 word = actor + 0x6000;
+constexpr u32 wing = matrices + 48 * tongue + 12;
+static double maxRootError, maxWingError, maxWordError;
+
+template<class A>
+static void flight(int cap, int profile, const t60w::Ops<A>& ops) {
+    st32(actor + 4, ++id);
+    st16(actor + 0xe, profile);
+    fork::hybrid::current = cap;
+    int remainder = 0, sample = 0, updates = 0;
+    Morf bird;
+    for (int frame = 1; frame <= 6; ++frame) {
+        auto& win = fork::hybrid::window;
+        win.plan(cap, remainder);
+        for (int slot = 0; slot < win.count; ++slot) {
+            const bool close = slot == 0, mid = slot == win.middle;
+            const bool player = profile == 0xc3 && (frame + mid == 3 || frame + mid == 4);
+            worldTime = frame - 1 + double(win.fraction(slot));
+            beginPass(frame, close, mid);
+            if (close || mid) {
+                wwhd_t60_dt = .5f;
+                auto update = [&] {
+                    ++updates;
+                    // A real turn at 2.5, then a genuine stationary sample at 3.5.
+                    const float t = mid ? (frame == 2 ? 1.f : 3.f) : float(frame);
+                    stf32(matrices + 12, 16*t + (frame >= 5 ? 512 : 0));
+                    stf32(wing, 32*t);
+                    stf32(word, -16*t);
+                };
+                if (player) update();
+                else {
+                    t60w::Guard<A> guard(gabi::at<A>(actor), ops);
+                    if (!guard.skip) {
+                        update();
+                        guard.model = true;
+                    }
+                }
+                wwhd_t60_dt = 1;
+                t60::draw::note_execute(actor);
+            }
+            hybridCheck("flight-guard", t60::draw::picture_step(actor) == (mid && !player) &&
+                        t60::draw::stepped_this_pass(actor) == (mid && player),
+                        "%x cap %d frame %d slot %d", profile,cap,frame,slot);
+            const auto previous = t60::draw::draw_begin(actor);
+            const float root = ldf32(matrices + 12), joint = live(), original = ldf32(word);
+            bird.entryDL();
+            t60::draw::draw_end(previous);
+            t60::draw::words_begin(actor, word, 1, 1);
+            const float packet = ldf32(word);
+            t60::draw::words_end(word);
+            hybridCheck("flight-restore", root == ldf32(matrices + 12) && live() == joint && ldf32(word) == original,
+                        "%x cap %d frame %d slot %d", profile,cap,frame,slot);
+
+            // Uniform output deadlines independent of the scheduler's rounded fractions.
+            const double time = ++sample * 30. / cap;
+            double t = std::max(1., time);
+            if (profile == 0xc3 && frame == 3) t = time <= 2.5 ? 2 - 2*(time-2) : 1 + 4*(time-2.5);
+            if (profile == 0xc3 && frame == 4) t = 3 + 2*std::max(0., time-3.5);
+            // The >400 root jump cuts the whole model, including the continuous wing.
+            const double pose = frame == 5 ? 5 : t;
+            const double x = 16*pose + (frame >= 5 ? 512 : 0);
+            const double rootError = std::abs(drawnRoot-x), wingError = std::abs(drawn-32*pose);
+            const double wordError = std::abs(packet+16*t);
+            maxRootError = std::max(maxRootError, rootError);
+            maxWingError = std::max(maxWingError, wingError);
+            maxWordError = std::max(maxWordError, wordError);
+            // Two float spacings at the maximum root (608), wing (192) and word (96).
+            hybridCheck(frame == 5 ? "flight-cut" : profile == 0xc3 ? "flight-switch" : "flight-whole",
+                        rootError <= 2*std::ldexp(1.,-14) && wingError <= 2*std::ldexp(1.,-16),
+                        "%x cap %d sample %d root %g/%g wing %g/%g", profile,cap,sample,drawnRoot,x,drawn,32*pose);
+            hybridCheck("flight-words", wordError <= 2*std::ldexp(1.,-17),
+                        "%x cap %d sample %d got %g expected %g", profile,cap,sample,packet,-16*t);
+        }
+    }
+    hybridCheck("flight-count", sample == cap/5 && updates == (profile == 0xc3 ? 8 : 6),
+                "%x cap %d samples %d updates %d", profile,cap,sample,updates);
+}
+
+#include "hybrid_wind_arrow.h"
+
+extern "C" void wwhd_t60_draw_heldrigid(u32 actor);
+
+static void placement() {
+    // Companion placement and skeleton run on different clocks. Release
+    // before the last few draws of the first move, then reattach and cut.
+    fork::hybrid::current = 240;
+    st32(actor + 4, ++id);
+    st16(actor + 0xe, 0x16f);
+    constexpr u32 base = model + 0xc8;
+    for (int axis : {0,5,10}) stf32(base + 4*axis, 1);
+    Morf body;
+    for (int frame = 1; frame <= 4; ++frame) {
+        for (int slot = 0; slot < 8; ++slot) {
+            const bool mid = slot == 4;
+            beginPass(frame, slot == 0, mid);
+            const float f = (slot+1)/8.f;
+            worldTime = frame-1 + f;
+            if (slot == 0 || mid) {
+                const bool held = mid && frame != 2;
+                const float x = (held ? 64 : 0) + (frame == 4 ? 512 : 0);
+                stf32(base + 12, x);
+                stf32(matrices + 12, x);
+                stf32(wing, x + 32*frame);
+                if (mid) {
+                    t60w_picture_step(actor);
+                    if (held) wwhd_t60_draw_heldrigid(actor);
+                }
+                t60::draw::note_execute(actor);
+            }
+            const auto previous = t60::draw::draw_begin(actor);
+            body.entryDL();
+            t60::draw::draw_end(previous);
+            const float x = frame == 4 ? 512 : frame == 2 ? 128*std::min(f,1-f) : 0;
+            const float joint = x + 32*(frame == 4 ? 4 : std::max(1.,worldTime));
+            hybridCheck("flight-placement", drawnRoot == x && drawn == joint,
+                        "frame %d slot %d root %g/%g joint %g/%g", frame,slot,drawnRoot,x,drawn,joint);
+        }
+    }
+}
+
+static void lateDraw() {
+    // No submission until a display pass. A draw-only body marker after
+    // note_execute must leave another model's first real sample available.
+    st16(actor + 0xe, 0xc2);
+    enum Case { guarded, legacy, drawOnly, single, replaced, disabled };
+    for (Case mode : {guarded, legacy, drawOnly, single, replaced, disabled}) {
+        st32(actor + 4, ++id);
+        fork::hybrid::current = mode == legacy ? 0 : 120;
+        beginPass(1, false, true);
+        if (mode != drawOnly) t60w_picture_step(actor);
+        t60::draw::note_execute(actor);
+        if (mode == drawOnly) t60w_picture_step(actor);
+        if (mode == single) wwhd_t60_steps = 1;
+        if (mode == replaced) st32(actor + 4, ++id);
+        if (mode == disabled) fork::hybrid::current = 0;
+        beginPass(1, false, false);
+        u32 out[12];
+        const auto previous = t60::draw::draw_begin(actor);
+        const bool kept = t60::draw::model(model, joints, matrices, 1, 1., out);
+        t60::draw::draw_end(previous);
+        hybridCheck("flight-late", kept == (mode != guarded && mode != replaced) && !t60::draw::picture_step(actor),
+                    "mode %d kept %d", mode,kept);
+        wwhd_t60_steps = 2;
+    }
+}
+
 int main() {
     // Blank pages for the frame counter, empty player slot and the synthetic actor.
     for (u32 page : {0x101f0000u, 0x10470000u, actor})
@@ -256,5 +415,15 @@ int main() {
         for (int cap : {60,90,120,144,175,240}) run(cap, boss);
     }
     std::printf("Valoo max translation error body %.9g tail %.9g\n", maxError, maxTailError);
+    for (int cap : {60,90,120,144,175,240}) {
+        flight(cap, 0xc2, t60npc::Logic<kamome_class>::kOps);
+        flight(cap, 0xc3, t60npc::Logic<kamome_class>::kOps);
+        flight(cap, 0xc4, t60objw::Logic<daWbird_c>::kOps);
+        flight(cap, 0xb5, bb_t60::ops());
+    }
+    std::printf("Flight max error root %.9g wing %.9g word %.9g\n", maxRootError, maxWingError, maxWordError);
+    placement();
+    lateDraw();
+    for (int cap : {60,90,120,144,175,240}) wind_test::run(cap);
     return hybridResults();
 }

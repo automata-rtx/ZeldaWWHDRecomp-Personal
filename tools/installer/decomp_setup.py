@@ -9,7 +9,7 @@ What the release brings (tools/release/package.py --decomp-build), described in 
 "decomp":
   "revision", "tree_sha256"  the decompilation's commit CI built against and the SHA-256 of its source
                           (SOURCE_PATHS, tree_digest). The source itself is not in the release: setup
-                          downloads that commit from github.com/ZeldaWWHDDecomp/wwhd when the option is on
+                          downloads that commit from github.com/automata-rtx/wwhd when the option is on
                           ("url", about "download_bytes"), unpacks SOURCE_PATHS into DATA/decomp-src/<12 hex>
                           and checks the unpacked tree against tree_sha256 (independent of how GitHub packs
                           the archive). Kept there: an update with the same pin downloads nothing.

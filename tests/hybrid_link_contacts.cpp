@@ -275,6 +275,24 @@ int main() {
     wall(p, 0x68, 1, 0, false);
     wall(p, 0x24, 0, 0, false);
     hybridLink::AirControl air{};
+    // A cap reached before half-time still owes the rest of the
+    // distance, and the published midpoint remains at the cap.
+    step(2);
+    assert(air.finish(p, 16.875f, 17, 17, .4f) == 17);
+    const float first = .5f * (17 + air.correction);
+    assert(first == 8.53125f);
+    step(1);
+    assert(air.finish(p, 17, 17, 17, .4f) == 17);
+    assert(first + .5f * (17 + air.correction) == 17);
+    for (int invalid : {0,1}) {
+        step(1);
+        air.finish(p, 14, 14.2f, 17, .4f);
+        if (invalid) p->mBsPcId = p->mBsPcId + 1;
+        else step(2);
+        step(2);
+        air.finish(p, 14.2f, 14.4f, 17, .4f);
+        assert(air.partial && air.correction > 0);
+    }
     for (bool reverse : {false, true}) {
         step(1);
         assert(lkT60_jumpFallTest(true));

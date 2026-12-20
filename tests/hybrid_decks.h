@@ -11,9 +11,15 @@ struct fopAc_ac_c {
     float speedF=0;
     int demoActorID=0;
     cXyz scale{1,1,1},eyePos{};
+    u32 mResetFlg0=0;
+    cXyz mSwordTopPos{};
 };
 using daPy_py_c=fopAc_ac_c;
-struct dComIfG_inf_c { struct { Ptr<fopAc_ac_c> mpPlayerPtr[1]; u32 mPlayerStatus[1][1]; } play; } game;
+struct dComIfG_inf_c { struct {
+    Ptr<fopAc_ac_c> mpPlayerPtr[3]; u32 mPlayerStatus[1][1];
+    struct {Ptr<fopAc_ac_c> mpPlayer;} mPlayerInfo[1];
+    int mCcS;
+} play; } game;
 dComIfG_inf_c* dComIfGp_get(){return &game;}
 struct dBgW {} deckBG;
 struct daObj_Ikada_c;
@@ -63,8 +69,18 @@ unsigned wwhd_fork_passengers(unsigned,unsigned){return ridersState;}
 void wwhd_t60_latch_set(u32 key,u32){CHECK(key==101);++latches;}
 }
 namespace t60wc { u32 keyWhole(u32 a){return a|1;} }
-void t60py_swap_begin(){++counts.swap;}
-void t60py_swap_end(){--counts.swap;}
+static u32 frameReset, liveReset;
+void t60py_swap_begin(){
+    ++counts.swap;
+    if(auto* link=game.play.mpPlayerPtr[0].get()){
+        liveReset=link->mResetFlg0;
+        link->mResetFlg0|=frameReset;
+    }
+}
+void t60py_swap_end(){
+    --counts.swap;
+    if(auto* link=game.play.mpPlayerPtr[0].get()) link->mResetFlg0=liveReset;
+}
 namespace t60w {
 template<class A> struct Guard {
     bool skip=t60::dt()!=1 && !t60::tick30(),model=false;
@@ -183,6 +199,7 @@ void dLib_pathMove(cXyz* p,int* i,path_layout::dPath* path,float,u32,Ship* a){
 struct IkadaWave {s16 mRotX,mRotZ,mAnimX,mAnimZ,mAngX,mAngZ;};
 struct IkadaEmitter {float mGlobalDynamicsScale[3],mGlobalParticleScale[2];};
 struct daObj_Ikada_HIO_c {
+    float mSphRadius=300;
     s16 mTerry1StopDistance=1000,mTerry1StopDistanceShip=3000,mTerry3StopDistance=1000,mPlayerStopDistance=6000;
     float mVelocityTargetTerry1=12,mVelocityTargetTerry3=15,mVelocityTargetTerry3Near=30;
     float mSvOffsX[4]{},mSvWaveOffsX=0,mSvTrackOffsX=0,mShipOffsY_Attention=0,mShipOffsY_Eye=0;
@@ -191,6 +208,7 @@ struct daObj_Ikada_HIO_c {
     int mDebugNoPathMove=0,mbNoRotAnim=0;
 } l_HIO;
 struct daObj_Ikada_c : Platform {
+    int mHitTimer=0,mSph=0;
     enum {MODE_PATH_MOVE_e=8,MODE_STOP_e,MODE_PATH_MOVE_TERRY_e,MODE_STOP_TERRY_e,MODE_STOP_BOMB_TERRY_e};
     enum {PROC_INIT_e,PROC_EXEC_e,MODE_CRANE_TURN_e=5};
     int mType=1,mbIsLinkRiding=0,initCount=0,mPathId=0,mPlayerNearby=0,mCurMode=10,mPrevMode=0;
@@ -211,26 +229,40 @@ struct daObj_Ikada_c : Platform {
     void _ride(fopAc_ac_c*);
     int _execute(); void setMtx(); void setDeckMtx(bool);
     int _pathMove(cXyz*,cXyz*,cXyz*); void pathMove();
-    void modePathMoveTerry(); void modeStopTerry();
+    void modePathMoveTerryInit(); void modePathMoveTerry(); void modeStopTerry();
     void epProc(){++counts.lights;} void setWave(){++counts.waves;} void setRopePos(){++counts.rope;}
-    void setCollision(){} bool checkTgHit(){return false;}
+    void setCollision(); int checkTgHit();
+    void modeStopBombTerry(); void modeStopTerryInit();
     void modeProc(int proc,int mode){
-        if(proc==PROC_INIT_e){++initCount;mCurMode=mode;return;}
+        if(proc==PROC_INIT_e){++initCount;mCurMode=mode;if(mode==10)modePathMoveTerryInit();if(mode==11)modeStopTerryInit();return;}
         CHECK(mode==13);
         if(mCurMode==10) modePathMoveTerry();
         else if(mCurMode==11) modeStopTerry();
-        else if(mCurMode==12){mVelocityFwdTarget=0;pathMove();}
+        else if(mCurMode==12)modeStopBombTerry();
     }
 };
 static float playerDistance=7000;
-float searchPlayerDistance(daObj_Ikada_c*){return playerDistance;}
+float searchPlayerDistance(daObj_Ikada_c*);
+float ikadaApi_fopAcM_searchActorDistanceXZ(daObj_Ikada_c* a,u32 address){
+    if(playerDistance>=0) return playerDistance;
+    auto* link=game.play.mPlayerInfo[0].mpPlayer.get();
+    CHECK(link && link->address==address);
+    auto& p=link->current.pos;
+    return std::hypot(p.x-a->current.pos.x,p.z-a->current.pos.z);
+}
 static int restTime=1;
 int ikadaApi_daBomb_c_getBombRestTime(fopAc_ac_c*){return restTime;}
 void ikadaApi_subtractVector(cXyz* a,cXyz* r,cXyz* b){*r=*a-*b;}
 #define ikadaApi_cXyz_normalizeRS cXyz_normalizeRS
 #define ikadaApi_cM_atan2s cM_atan2s
 #define ikadaApi_cLib_addCalcAngleS cLib_addCalcAngleS
-#define ikadaApi_cLib_chasePosXZ cLib_chasePos
+bool ikadaApi_cLib_chasePosXZ(cXyz* p,cXyz* to,float step){
+    const auto d=*to-*p;
+    const float length=std::hypot(d.x,d.z);
+    if(length<=step){*p=*to;return true;}
+    const float r=step/length;
+    p->x+=d.x*r;p->y+=d.y*r;p->z+=d.z*r;return false;
+}
 #define ikadaApi_setTranslationMatrix PSMTXTrans
 #define ikadaApi_rotateY mDoMtx_YrotM
 #define ikadaApi_transformVector PSMTXMultVec
@@ -272,6 +304,14 @@ void ikadaApi_mDoMtx_YrotS(Mtx34* m,s16 y){PSMTXTrans(m,0,0,0);mDoMtx_YrotM(m,y)
 void ikadaApi_MtxPosition(cXyz* p,cXyz* out){PSMTXMultVec(calc_mtx(),p,out);}
 int ikadaApi_fopAcM_SearchByID(int,u32*){return 0;}
 static daObj_Ikada_c* activeRaft;
+static int spheres,statusMoves;
+static cXyz center;
+static float radius;
+void ikadaApi_cM3dGSph_SetR(u32 p,float r){CHECK(p==100+0x15f0);radius=r;}
+void ikadaApi_cM3dGSph_SetC(u32 p,cXyz* v){CHECK(p==100+0x15f0);center=*v;}
+void ikadaApi_cCcS_Set(int* s,int* p){CHECK(s==&game.play.mCcS && p==&activeRaft->mSph);++spheres;}
+void ikadaApi_dCcD_GStts_Move(u32 p){CHECK(p==100+0x1620);++statusMoves;}
+u32 ikadaApi_getTargetHitObject(int* p){CHECK(p==&activeRaft->mSph);return *p;}
 void ikadaApi_dBgW_Move(u32 address){CHECK(address==72);moveDeck(&activeRaft->mMtx);}
 #include "d/actor/fork_deck_raft.h"
 #include "raft.inc"
@@ -552,8 +592,226 @@ void boarding(){
     CHECK(a.mHDRoll==-64 && !a.mbIsLinkRiding && a.mTimer==30);
     game.play.mpPlayerPtr[0]={};
 }
+void terryCases(){
+    fopAc_ac_c link{};
+    link.address=1000;
+    game.play.mpPlayerPtr[0]=game.play.mPlayerInfo[0].mpPlayer={&link,link.address};
+    playerDistance=7000;
+    u32 id=300;
+    path_layout::points[1].m_position={0,0,50000};
+    // Cross the radius between Terry's two observations, either by a
+    // late Link update on opening or by an early Link update on closing.
+    for(bool early:{false,true}) for(bool resume:{false,true}) {
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        a.mCurMode=resume?11:10; a.mTimer=1;
+        a.speedF=12; a.mPathPosTarget.z=400;
+        playerDistance=-1;
+        link.current.pos={0,0,resume?-995.f:-1005.f};
+        phase(false); runActor(a);
+        const double goal=resume?0:12;
+        const double v=goal+(12-goal)*std::sqrt(.9);
+        const double q=400+goal*.5+(12-goal)*9*(1-std::sqrt(.9));
+        const double z=hull(400,12,goal,.5);
+        CHECK(std::abs(a.current.pos.z-z)<0x1p-16 && a.mPathPosTarget.z==400);
+        if(early) phase(true);
+        link.current.pos.z=resume?-1005.f:-995.f;
+        if(!early) phase(true);
+        runActor(a);
+        CHECK(a.initCount==1 && a.mCurMode==(resume?10:11) && a.mTimer==(resume?10:210));
+        CHECK(std::abs(a.current.pos.z-z)<0x1p-16 && std::abs(a.speedF-v)<0x1p-17);
+        CHECK(std::abs(a.mPathPosTarget.z-q)<0x1p-14 && a.mCurPathPoint==0);
+        phase(false); runActor(a);
+        phase(true); runActor(a);
+        const double end=v+.1*((resume?12:0)-v);
+        CHECK(a.initCount==1 && a.mTimer==(resume?9:300));
+        CHECK(std::abs(a.speedF-end)<0x1p-17 && std::abs(a.mPathPosTarget.z-q-end)<0x1p-14);
+        CHECK(std::abs(a.current.pos.z-(z+.01*(q+end-z)))<0x1p-16);
+    }
+    link.current.pos={};
+    playerDistance=7000;
+    // A new boarding on the final timer tick also skips pathMove.
+    // Both callback orders must leave the coasting hull and target together.
+    for(bool early:{false,true}){
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        a.mCurMode=11; a.mTimer=1; a.speedF=12; a.mPathPosTarget.z=400;
+        playerDistance=500;
+        phase(false); runActor(a);
+        if(early) phase(true);
+        a._ride(&link);
+        if(!early) phase(true);
+        runActor(a);
+        CHECK(a.mCurMode==10 && a.initCount==1 && a.mTimer==10);
+        CHECK(std::abs(a.current.pos.z-hull(400,12,0,.5))<0x1p-16);
+        CHECK(std::abs(a.mPathPosTarget.z-(400+108*(1-std::sqrt(.9))))<0x1p-14);
+    }
+    // The boat itself can take Link into range. The closing poll must
+    // see the live deck position even when Link has not moved.
+    for(float separation:{1001.f,1003.f}){
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        playerDistance=-1;
+        link.current.pos.z=separation;
+        a.mTimer=1; a.speedF=12; a.mPathPosTarget.z=400;
+        phase(false); runActor(a);
+        phase(true); runActor(a);
+        const bool stop=separation-hull(400,12,12,.5)<1000;
+        CHECK(a.mCurMode==(stop?11:10) && a.mPathPosTarget.z==(stop?406:412));
+        CHECK(std::abs(a.current.pos.z-hull(400,12,12,stop?.5:1))<0x1p-16);
+    }
+    link.current.pos={};
+    playerDistance=7000;
+    // Hit near the endpoint. Clamp travel before advancing the waypoint,
+    // and keep that advancement for the next real path dispatch.
+    for(bool replace:{false,true}){
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        a.speedF=12; a.mPathPosTarget.z=400;
+        path_layout::points[1].m_position={0,0,404};
+        phase(false); runActor(a);
+        const float midpoint=a.current.pos.z;
+        attackKind=0x20; a.mSph=0x4000;
+        if(replace) a.mPathPosTarget.z=100;
+        phase(true); runActor(a);
+        CHECK(a.mCurMode==12 && a.mHitTimer==60 && a.mCurPathPoint==0);
+        CHECK(a.mPathPosTarget.z==(replace?100:404));
+        CHECK(a.current.pos.z==midpoint);
+        a.mSph=0;
+        phase(false); runActor(a);
+        phase(true); runActor(a);
+        CHECK(a.mCurPathPoint==int(!replace) && a.initCount==1);
+        const double q=replace?110.8:404;
+        CHECK(std::abs(a.mPathPosTarget.z-q)<0x1p-14);
+        CHECK(std::abs(a.current.pos.z-(midpoint+.01*(q-midpoint)))<0x1p-16);
+    }
+    path_layout::points[1].m_position={0,0,50000};
+    // A held Link has no opening callback. A late previous closing
+    // callback is still pending, while an early one was already consumed.
+    for(bool early:{false,true}) for(bool release:{false,true}){
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        a.mCurMode=11; a.mTimer=10;
+        playerDistance=500;
+        phase(true);
+        if(early) a._ride(&link);
+        runActor(a);
+        if(!early) a._ride(&link);
+        const int remaining=a.mTimer;
+        spheres=0;
+        phase(false,1,fork60::passengers::PlayerHeld);
+        runActor(a);
+        CHECK(!spheres && a.mTimer==remaining);
+        if(release) ++link.mBsPcId;
+        phase(true,1,release?0:fork60::passengers::PlayerHeld);
+        if(early && !release) a._ride(&link);
+        runActor(a);
+        if(!early && !release) a._ride(&link);
+        CHECK(spheres==int(release) && a.mTimer==(release?300:remaining-1));
+        phase(false); runActor(a);
+        phase(true); runActor(a);
+        CHECK(a.mTimer==300 && !a.mbIsLinkRiding);
+    }
+    playerDistance=7000;
+    for(int mode:{10,11,12}) for(bool early:{false,true}) for(int half:{0,1})
+    for(int variant=0;variant<8;++variant){
+        daObj_Ikada_c a;
+        activeRaft=&a;
+        a.mBsPcId=++id; a.mCurMode=mode;
+        a.mPathId=255; a.mpPath.p=nullptr;
+        link.mResetFlg0=0;
+        auto touch=[&]{
+            link.mResetFlg0=variant==2?0:0x20000;
+            // Independent XZ boundary. Height is irrelevant to the quake.
+            link.mSwordTopPos={600,2000,variant==1?800.f:799.f};
+            if(variant!=3){ a._ride(&link); a._ride(&link); }
+        };
+        for(int i=0;i<2;++i){
+            phase(i==1);
+            if(i==half && early)touch();
+            if(i==1 && half==0 && early){
+                link.mResetFlg0=0;
+                link.mSwordTopPos.x=3000;
+                if(variant==4) ++link.mBsPcId;
+                if(variant==5) ++a.mBsPcId;
+                if(variant==6) a.demoActorID=1;
+                if(variant==7) wwhd_t60_step_counter+=2;
+            }
+            runActor(a);
+            if(i==half && !early)touch();
+            if(!i) CHECK(!a.initCount);
+        }
+        // If Link follows the boat on the closing step the next opening
+        // is the first possible read. The next close owns mode dispatch.
+        if(!early && half==1){
+            phase(false);runActor(a);
+            link.mResetFlg0=0;
+            phase(true);runActor(a);
+        }
+        const bool hit=(variant==0 || variant>=4) && !(early && half==0 && variant>=4);
+        // A stopped Terry outside his radius resumes his path on a miss.
+        const int expected=hit?11:mode==11?10:mode;
+        CHECK(a.mCurMode==expected);
+        CHECK(a.initCount==int(hit)+int(mode==11 && (!hit||(!early&&half==1))));
+        if(hit) CHECK(a.mTimer==210 && a.mLinkRideRockAmpl==195);
+        link.mResetFlg0=0;
+    }
+    // A merged opening quake cannot use a different tip or a later ride.
+    for(bool mounted:{false,true}){
+        daObj_Ikada_c a;
+        activeRaft=&a; a.mBsPcId=++id;
+        phase(false);
+        link.mResetFlg0=frameReset=0x20000;
+        link.mSwordTopPos={mounted?1000.f:0.f,0,0};
+        if(mounted) a._ride(&link);
+        runActor(a);
+        phase(true);
+        link.mResetFlg0=0;link.mSwordTopPos={};
+        a._ride(&link); runActor(a);
+        CHECK(!a.initCount && a.mTimer==30 && !link.mResetFlg0);
+        frameReset=0;
+    }
+    for(int type:{1,3}) for(int half:{0,1}) for(int variant=0;variant<8;++variant){
+        daObj_Ikada_c a;
+        activeRaft=&a;
+        a.mBsPcId=++id; a.mType=type;
+        a.speedF=12; a.mPathPosTarget.z=5000;
+        path_layout::points[1].m_position={0,0,50000};
+        spheres=statusMoves=0;
+        game.play.mPlayerStatus[0][0]=variant==3?0x4000:0;
+        attackKind=variant==1?0x10:0x20;
+        a.mHitTimer=variant==4?2:variant==5?1:0;
+        for(int i=0;i<4;++i){
+            phase(i%2,1,variant==7?fork60::passengers::Mixed:0);
+            const int before=spheres;
+            runActor(a);
+            CHECK(spheres==before+int(variant!=3));
+            if(variant!=3) CHECK(radius==300 && distance(center,a.current.pos)==0);
+            // One attack sample, the adjacent samples are clear.
+            const float x=variant==2?301.f:299.f;
+            a.mSph=(i==half && x<=radius)?0x4000:0;
+            if(i==half && variant==6) ++a.mBsPcId;
+            // At 7000 units type 3 eases from 12 to 15, type 1 cruises.
+            const double travel=variant==7?0.:type==1?6.:7.5-27*(1-std::sqrt(.9));
+            if(i==0 || (i==1 && !half && !variant)) CHECK(std::abs(a.current.pos.z-travel)<0x1p-18);
+            if(i==0) CHECK(!a.initCount && !statusMoves);
+            if(!variant && i==1+2*half){
+                const double q=5000+(half?(type==1?12:12.3):travel);
+                CHECK(std::abs(a.mPathPosTarget.z-q)<0x1p-11 && a.mCurPathPoint==0);
+                CHECK(std::abs(a.current.pos.z-(q-5000))<0x1p-16);
+            }
+        }
+        const bool hit=variant==0||variant==5||variant==7;
+        CHECK(statusMoves==2 && a.initCount==int(hit));
+        CHECK(a.mHitTimer==(hit?(half==0?59:60):0));
+        CHECK(a.mCurMode==(hit?12:10));
+    }
+    game.play.mPlayerStatus[0][0]=0;
+    game.play.mpPlayerPtr[0]=game.play.mPlayerInfo[0].mpPlayer={};
+    std::puts("Terry contacts passed: both phases, stop/resume, target progress, held riders, quake and sphere");
+}
 void deckActors(){
-    pirateCases();raftCases();boarding();
+    pirateCases();raftCases();boarding();terryCases();
     std::puts("Hybrid deck actors passed: motion, door, binding changes, boarding and release");
     hybrid=0;
 }

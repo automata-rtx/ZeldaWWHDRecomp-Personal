@@ -1,4 +1,4 @@
-# Valoo in Hybrid
+# Shared animation timing and Valoo in Hybrid
 
 ## Which model moves
 
@@ -29,21 +29,28 @@ for the pose at display time. When it differs from the live pose, the hook
 runs view calculation and the uniform update on the blended matrices, then
 restores the live matrices.
 
-`note_execute` retains the latest execute time. `note_picture` applies
-only to the current pass. The summit's whole-frame guard marks the
-midpoint execute as a picture. At 120 fps the following display-only pass
-still sees the midpoint time. Recording the old pose there creates a false
-sample halfway to the next pose. For a joint moving from 24 to 48, the next
-four draws become **24, 24, 36, 48**. The linear path is **30, 36, 42, 48**.
-`daDr_Draw` now renews the marker on display-only passes in paired Hybrid.
+An actor can mark a midpoint as a picture when it has no new pose.
+The old marker expired after one pass while the execute timestamp remained.
+At 120 fps a display-only pass could record an old pose at the midpoint.
+For a joint moving from 24 to 48, this produced **24, 24, 36, 48**.
+The linear path is **30, 36, 42, 48**.
+
+In paired Hybrid, `note_execute` now captures that marker. `repeat_picture`
+excludes the repeated pose from joint and draw-word histories on extra draws
+of the same step and process. The check follows the actual execute. A gull
+under player control can still turn or stop on a real midpoint. A carried
+actor can have real placement between whole-frame skeleton poses. Its
+recorded midpoint base follows the displayed interval through release.
+A teleport cut skips this adjustment. The summit also retains its existing
+draw-side marker.
 
 Dr2 has a genuine Hybrid midpoint for other models. Its unchanged body
 could enter history on the midpoint itself, even at 60 fps. `dr_draw`
 marks only the final submission on non-closing passes. The marker is
 process-wide for the rest of that pass. Keep the body last. Review this
 ordering if `daDr2_Draw`, `daDr2_Execute`, `picture_step` or `model`
-changes. A shared fix for display-only passes could supersede the summit
-workaround. Dr2 still needs to distinguish the body from the moving tail.
+changes. Only markers set before `note_execute` persist. A draw-side
+marker must never freeze another model on the next pass.
 
 ## Offline evidence
 
@@ -73,6 +80,14 @@ sums. The negative control inserts an unchanged midpoint and detects
 live pose restoration and the handoff to the simulated uniform update
 have exact checks. The fixture also checks that extra draws in legacy
 mode and single-step Hybrid leave the marker alone.
+
+The shared fixture also exercises the guards used by Kamome, Hyoi,
+WBird and Kargaroc with synthetic motion. Against the old runtime, 362
+of 660 model samples and 402 of 660 draw-word samples failed. Both now
+pass across all six caps. It checks delayed submission, a real turn and
+stop, carrying, release, teleport, mode exit and process replacement.
+Independent particles, custom draw packets and unmarked actors require
+separate evidence.
 
 ## Still to check in play
 

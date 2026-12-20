@@ -21,6 +21,9 @@
 #include "play_context.h"
 #include "../input.h"
 #include "../input_map.h"
+#if WWHD_DECOMP
+#include "../fork/hybrid.h"
+#endif
 #include "../runtime.h"
 
 #ifdef __ANDROID__
@@ -56,7 +59,11 @@ void pad_play_rules(input::PadState& p) {
         static input_map::MenuGate gate;
         input_map::set_menu_context(!in_play);  // the button pictures follow the menu bindings outside play
         const uint32_t was = p.buttons;
+#if WWHD_DECOMP
+        p.buttons = gate.apply(p, in_play, fork::hybrid::active());
+#else
         p.buttons = gate.apply(p, in_play);
+#endif
         if (trace_on() && p.buttons != was) trace("menu buttons: %04X -> %04X (%s)", was, p.buttons, in_play ? "in play" : "menus");
         p.menu_on = p.menu_off = 0;
     }

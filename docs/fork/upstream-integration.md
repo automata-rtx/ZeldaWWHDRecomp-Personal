@@ -1,9 +1,18 @@
-# Upstream comparison
+# Upstream integration
 
-`codex/upstream-integration` starts from parent `4ac6ef35` and game code
-`86416d8`. It merges `upstream/devel` at `1c524a4a` and the decomp's
-`upstream/main` at `4ab2a98`. The parent pins the merged fork at `0562bb2`.
-Keep the [comparison install](build.md#isolated-comparison-build) separate.
+## Promoted December 20, 2026
+
+The former upstream test build is now the baseline on both `main` branches.
+The parent merged `upstream/devel` at `1c524a4a` and the game fork merged
+`upstream/main` at `4ab2a98`. The promoted game commit
+[`05a3dcf`](https://github.com/automata-rtx/wwhd/commit/05a3dcf6a9cf371164d56fbf34c99f5a9c6c6746)
+matches the local source snapshot `962d94077d5a`. The installed launcher
+still reports its pre-commit build label `local-hybrid-17d8c596`.
+
+Playtesting confirmed the Dragon Roost Cavern fixes and the Forbidden
+Woods Deku Leaf crash fix. The [desktop build](build.md#desktop-build)
+keeps that installation in place. The previous development pair was
+parent `4ac6ef35` with game code `86416d8`.
 
 ## What to preserve on the next merge
 
@@ -31,7 +40,11 @@ For Windows LLVM-MinGW, set `CCC_OVERRIDE_OPTIONS=+-static` for the extra
 Vulkan GamePad backdrop test so its temporary executables carry their runtime.
 Use the [Hybrid acceptance policy](hybrid-60.md#what-counts-as-correct).
 
-## Playtest before promotion
+## Playtest checklist for future merges
+
+Include the [two-step checks](hybrid-60.md#two-step-checks),
+[Dragon Roost Cavern](hybrid-60.md#dragon-roost-cavern) and the
+[Deku Leaf gust](hybrid-60.md#deku-leaf-gust).
 
 1. Compare the same scene at 120 fps with Hybrid, recording worker on and
    replay off. Check camera reversals, a quick tap, aiming and a room change.
@@ -42,5 +55,7 @@ Use the [Hybrid acceptance policy](hybrid-60.md#what-counts-as-correct).
    switch back. Old AA Off loads as Original to preserve the previous image.
 4. Verify controls after closing F1, Hybrid cap after restarting and Hero
    Mode on a test save. Compare frame times only after shader warmup.
+5. Compare [precision gyro and FOV scaling](controller-gyro.md#telescope-and-picto-box)
+   separately. Check the telescope at sea and the framing of a saved pictograph.
 
 Offline checks cannot establish live visuals, combat feel or CPU savings.

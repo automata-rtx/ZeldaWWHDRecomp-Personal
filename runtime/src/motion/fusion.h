@@ -116,6 +116,9 @@ struct Tuning {
 // aim it reads from the motion under an AxisMode.
 class Fusion {
 public:
+    enum class Profile { Standard, Precision };
+    Fusion() = default;
+    explicit Fusion(Profile profile) : profile_(profile) {}
     void recalibrate();    // learn the gyro bias anew the next time the controller rests
     // one sensor sample: dt seconds since the previous one, gyro_h rad/s, acc_h in g (zero vector: no
     // accelerometer); the aim of this sample adds to what take() returns
@@ -133,6 +136,7 @@ public:
     static Aim aim_rate(Vec3 w, Vec3 g, int axis_mode);
 
 private:
+    Profile profile_ = Profile::Standard;
     Vec3 bias_;
     int bias_samples_ = 0;       // samples in the running bias average (capped: it follows slow changes)
     float still_time_ = 0;       // seconds the controller has rested

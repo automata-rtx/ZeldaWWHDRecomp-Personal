@@ -17,9 +17,13 @@
 namespace overlay::gyro {
 constexpr const char* kTitle = "Gyro aiming##gyro";
 
+struct ScopeOptions {
+    bool precision, fov;
+};
+
 // open: Gyro... was chosen this frame. g: the settings shown, changed in place (the caller saves a change).
 // back: controller B this frame. Returns true when B closed the dialog (the menu stays open then).
-inline bool dialog(bool open, motion::Settings& g, bool back) {
+inline bool dialog(bool open, motion::Settings& g, bool back, ScopeOptions* scope = nullptr) {
     using namespace widgets;
     if (!popup::begin(kTitle, open)) return false;
     bool v;
@@ -98,6 +102,14 @@ inline bool dialog(bool open, motion::Settings& g, bool back) {
         int slot = g.dsu_slot + 1;
         if (ImGui::SliderInt("Controller slot", &slot, 1, 4)) g.dsu_slot = slot - 1;
         note("A Cemuhook (DSU) server: DS4Windows, BetterJoy, SteamDeckGyroDSU or a phone app; default 127.0.0.1, port 26760.");
+    }
+    if (scope) {
+        ImGui::SeparatorText("Controller gyro in Telescope and Picto Box");
+        ImGui::Checkbox("Precision gyro", &scope->precision);
+        note("Keep fractional aim movements for a direct response to small turns, with gentler noise filtering.");
+        ImGui::Checkbox("Scale gyro by field of view (FOV)", &scope->fov);
+        note("Replace the usual zoom slowdown with sensitivity based on the field of view. Works with precision gyro on or off.");
+        ImGui::Separator();
     }
     // recalibrate: a controller input and/or a key
     const char* pad_name = g.recenter_pad > 0 ? input_map::pad_label(g.recenter_pad) : "None";

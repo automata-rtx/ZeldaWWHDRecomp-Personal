@@ -121,6 +121,9 @@ namespace gfxvk { bool buffer_cache_enabled(); unsigned submission_pool_slots();
 #include "fork/hybrid.h" // FORK
 #include "fork/hybrid_direct.h"
 #endif
+#if defined(_WIN32) || WWHD_DECOMP
+#include "fork/scope_settings.h"
+#endif
 #include "../interp_pacing.h"
 #include "../runtime.h"
 #include "../savestate.h"
@@ -2957,12 +2960,29 @@ void load_gyro() {
     for (const char* k : motion::kKeys)
         if (hostui::get(k, v)) saved.emplace_back(k, v);
     motion::set_settings(motion::from_saved(saved));
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::precisionGyro.store(hostui::get(fork::scope::precisionKey, v) && v == "1");
+    fork::scope::gyroFov.store(hostui::get(fork::scope::fovKey, v) && v == "1");
+#endif
 }
 // the Gyro dialog (Controls > Controller > Gyro..., gyro_popup.h): what it changes is saved at once
 void gyro_window(bool& open) {
     motion::Settings g = motion::settings(), before = g;
     const bool back = navigation_pressed(input_map::menu_input(input_map::kB));
+#if defined(_WIN32) || WWHD_DECOMP
+    gyro::ScopeOptions scope{fork::scope::precision(), fork::scope::fov()}, previous = scope;
+    if (gyro::dialog(open, g, back, &scope)) g_pad_b_used = true;
+    if (scope.precision != previous.precision) hostui::post([on = scope.precision] {
+        fork::scope::precisionGyro.store(on);
+        hostui::set(fork::scope::precisionKey, on ? "1" : "0");
+    });
+    if (scope.fov != previous.fov) hostui::post([on = scope.fov] {
+        fork::scope::gyroFov.store(on);
+        hostui::set(fork::scope::fovKey, on ? "1" : "0");
+    });
+#else
     if (gyro::dialog(open, g, back)) g_pad_b_used = true;  // B closed the dialog: the menu stays open
+#endif
     open = false;
     if (!(g == before)) save_gyro(g);
 }

@@ -14,6 +14,10 @@ try {
         '#line {0} "{1}"' -f $line,$file
         $region[0].Value
     }
+    # Keep the real hit-bit and no-actor gates, supplying the actor lookup.
+    Export-EnemyRegion 'd/d_cc_d.cpp' '^u32 CollisionHD::dCcD_GObjInf::ChkTgHit\(\)' |
+        ForEach-Object { $_.Replace('CollisionHD::dCcD_GObjInf::','') } |
+        Set-Content "$out/target.inc" -Encoding UTF8
     $tn = 'd/actor/d_a_tn.cpp'
     $bk = 'd/actor/d_a_bk_move.cpp'
     $mo = 'd/actor/d_a_mo2_move.cpp'
@@ -51,10 +55,26 @@ try {
         Export-EnemyRegion 'd/actor/d_a_bk_fight.cpp' '^        i_this->mDefenceSph.SetR\(60.0f\);' 'mShieldPos\);'
         '}'
         'void readGuard(bk_class* i_this) { bool r26=false; auto* actor=i_this; gabi::Local<cXyz> sp38; gabi::Local<Damage> atInfo; int r28=0;'
-        Export-EnemyRegion 'd/actor/d_a_bk_exec.cpp' '^    const bool t60Skip = !bk_t60_first\(\) && bk_t60_pending\(&i_this->mDefenceSph\)' '(?=^        gabi::Local<csXyz> sp18;)'
+        Export-EnemyRegion 'd/actor/d_a_bk_exec.cpp' '^    const auto guard = fork60::enemy::GuardRead' '(?=^        gabi::Local<csXyz> sp18;)'
         '}'
-        Export-EnemyRegion 'd/actor/d_a_bk_exec.cpp' '^    if \(i_this->mNoHitTimer == 0 && !t60Skip\)' '(?=^            // HD: ice and light arrow)'
-        'CHECK(r28==2); actor->health-=atInfo->mDamage; } } }'
+        Export-EnemyRegion 'd/actor/d_a_bk_exec.cpp' '^    if \(i_this->mNoHitTimer == 0 &&' '(?=^            // HD: ice and light arrow)'
+        Export-EnemyRegion 'd/actor/d_a_bk_exec.cpp' '^            s8 health = actor->health;' 'atInfo->mpActor = cc_at_check\(actor, atInfo\);'
+        '(void)health; } } }'
+        $exec = 'd/actor/d_a_mo2_exec.cpp'
+        Export-EnemyRegion $exec '^struct Mo2GuardPose' '^static void mo2_guard_center\(.*?^\}'
+        'void guardPose(mo2_class* i_this) {'
+        Export-EnemyRegion $exec '^    dComIfG_Ccsp_Set\(&i_this->mDefenseSph\);' 'mo2_guard_center\(i_this\);'
+        '}'
+        'void spear(mo2_class* i_this) { if (i_this->mDamageReaction.mAction==ACTION_DEFENCE) {'
+        Export-EnemyRegion 'd/actor/d_a_mo2.cpp' '^        i_this->mDefenseSph.SetR\(62.5f\);' 'mSpearShaftPos\);'
+        '} else if (i_this->mDamageReaction.mAction==ACTION_OSHI) {'
+        Export-EnemyRegion 'd/actor/d_a_mo2.cpp' '^        i_this->mDefenseSphPos.copy\(i_this->mSpearShaftPos\);\s+i_this->mDefenseSph.SetR\(87.5f\);' '\r?$'
+        '} }'
+        'int readGuard(mo2_class* i_this) { auto* actor=i_this; gabi::Local<MoDamage> atInfo; int iVar12=0;'
+        Export-EnemyRegion $exec '^    const auto guard = fork60::enemy::GuardRead' '(?=^        gabi::Local<csXyz> local_68;)'
+        Export-EnemyRegion $exec '^        if \(!guard.active\) return 0;' '(?=^        /\* HD: ChkAtType tests)'
+        Export-EnemyRegion $exec '^        s8 hp = actor->health;' 'atInfo->mpActor = cc_at_check\(actor, atInfo\);'
+        '(void)hp; } return iVar12; }'
         'void count(tn_class* actor) { if (bk_t60_first()) {'
         Export-EnemyRegion $tn '^        fork60::enemy::beforeCount' 'decrementShort\(&timer\);'
         '} }'

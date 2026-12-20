@@ -3,6 +3,8 @@
 #include "d/actor/d_a_wz.h"
 #include "d/actor/d_a_wz_t60.h"
 #include "d/actor/d_a_gm.h"
+#include "d/actor/d_a_gm_t60.h"
+#include "d/actor/d_a_bk_hybrid.h"
 #include "d/actor/d_a_ks.h"
 #include "d/actor/d_a_daiocta.h"
 #include "d/actor/d_a_daiocta_eye_t60.h"
@@ -20,7 +22,12 @@ unsigned wwhd_t60_tick30, wwhd_t60_steps=2, wwhd_t60_first, wwhd_t60_step_counte
 float wwhd_t60_dt=.5f;
 extern "C" unsigned wwhd_fork_hybrid() { return mode; }
 extern "C" int wwhd_t60_held(unsigned) { return 0; }
-extern "C" void wwhd_t60_latch_set(unsigned,unsigned) {}
+static std::unordered_map<unsigned,unsigned> latches;
+extern "C" void wwhd_t60_latch_set(unsigned key,unsigned stamp) { latches[key]=stamp; }
+extern "C" int wwhd_t60_latch_pending(unsigned key,unsigned stamp) {
+    auto it=latches.find(key);
+    return it!=latches.end() && it->second==stamp;
+}
 extern "C" void wwhd_t60py_swap_begin() {}
 extern "C" void wwhd_t60py_swap_end() {}
 static int pictures;
@@ -237,7 +244,8 @@ void GmHD_BG_check(gm_class* a) {
 #define GmHD_cM3dGCyl_SetR(s,r) (s)->mRadius=(r)
 #define GmHD_cM3dGCyl_SetH(s,h) (s)->mHeight=(h)
 #define GmHD_dCcD_GObjInf_ChkTgHit(o) dCcD_GObjInf_ChkTgHit(o)
-#define GmHD_cCcS_Set_Cylinder(c,s) (++submits)
+static bool bodySubmitted;
+#define GmHD_cCcS_Set_Cylinder(c,s) (bodySubmitted |= (s)==&actor->mBodyCyl, ++submits)
 #define GmHD_cCcS_Set_Sphere(c,s) (++submits)
 #define GmHD_dCcMassS_Mng_Set(...) (++masses)
 #define GmHD_cosLookup(table,a) std::cos(float(a)*3.14159265f/32768.f)
@@ -284,10 +292,145 @@ static unsigned l_larvaOffsetsInitialized, created, damageCalls, draws, statusMo
 #define GmHD_enemy_piyo_set(...) ((void)0)
 #define GmHD_fopAcM_getGroundAngle(...) ((void)0)
 #define body_atari_check(...) (std::abort(),false)
+#define GmHD_fopAcM_setGbaName(...) ((void)0)
+#define gm_removeEmitter(...) ((void)0)
+#define gm_wingEmitter(...) false
+#define gm_spawnEmitter(...) 0u
+#define gm_attachEmitter(...) ((void)0)
+#define GmHD_enemy_ice(...) false
+#define gm_copyMatrix(...) ((void)0)
+#define GmHD_mDoExt_McaMorf_calc(...) ((void)0)
+#define GmHD_mDoExt_baseAnm_play(...) ((void)0)
+#define GmHD_dBgS_GetMtrlSndId(...) 0
+#define GmHD_action_kabehari(...) std::abort()
+#define GmHD_action_fly_damage(a) gm_flyDamage(a,false,false)
+#define GmHD_action_ground_attack(...) std::abort()
+#define GmHD_action_demo(...) std::abort()
+#define GmHD_body_atari_check(a) gm_bodyHit(a,nullptr,true)
 #define l_HIO diveHio
 #include "gm.inc"
 #undef l_HIO
+static gm_class* mothFlight() {
+    static unsigned process=200;
+    auto* a=reset<gm_class>(0x20000);
+    a->mBsPcId=++process;
+    a->mpMorf.v=0x31000; a->mpBrkAnms[2].v=0x32800;
+    a->health=6; a->mAction=GM_ACTION_FLY; a->mActionState=1;
+    a->mTimers[0]=a->mTimers[1]=40; a->current.pos.y=250;
+    impact->mAtType=GmCollision::AT_TYPE_NORMAL_ARROW;
+    return a;
+}
+static void mothStep(gm_class* a,bool close,bool overlap=false) {
+    phase(close);
+    bodySubmitted=false;
+    assert(daGM_Execute(a) && t60::dt()==.5f);
+    // Only a registered body participates in this Move. Its result belongs
+    // to the next execute. Omission must not clear an unread contact.
+    if (bodySubmitted) a->mBodyCyl.mObjTg.mRPrm=overlap;
+}
+static void mothProtection() {
+    for (bool late : {false,true}) for (bool pause : {false,true})
+    for (int contact : {14,15,16,17,-1,-2,-3,-4}) {
+        auto* a=mothFlight();
+        const unsigned hits=damageCalls, wings=created;
+        mothStep(a,false,late);
+        if (!late) mothStep(a,true,true);
+        assert(bodySubmitted);
+        // Time zero is the damage read. The second arrow either crosses
+        // for one sample, or stays on the original strike until separation.
+        for (int t=0;t<=22;++t) {
+            const bool close=late != bool(t%2);
+            if (pause && (t==1 || t==15)) {
+                wwhd_t60_step_counter+=2;
+                wwhd_fork_hit_stop_steps+=2;
+            }
+            // Negative IDs: continuous through expiry, a second attack
+            // spanning expiry after a clear Move, a protected graze only,
+            // or separation on the first eligible Move then immediate re-entry.
+            const bool overlap=contact==-1 ? (t<=16 || t==20) :
+                               contact==-2 ? (t>=14 && t<=16) :
+                               contact==-3 ? (t>=14 && t<16) :
+                               contact==-4 ? (t<16 || t==17) : t==contact;
+            mothStep(a,close,overlap);
+            const int next=contact==-1 ? 21 : contact==-2 ? 17 : contact==-4 ? 18 :
+                           contact<16 ? 99 : contact+1;
+            const int count=1+(t>=next);
+            const int timer=t>=next ? 8-(t-next)/2 : std::max(0,8-t/2);
+            // The body is present on the native closes. No extra native
+            // target during protection. A stale slot must not hide expiry.
+            const bool continuous=contact==-1 || contact==-4;
+            const bool nextOpens=(next%2==int(late));
+            const int lastHeld=contact==-1 ? 17+int(late) : 16;
+            const bool latched=t>=next ? t<=next+nextOpens :
+                continuous ? t<=lastHeld : t<=int(!late);
+            hybridCheck("mini-protection",a->mTimers[3]==timer &&
+                bodySubmitted==(close || (!timer && !(contact==-1 && t==17))) &&
+                bool(a->mHitLatched)==latched &&
+                a->health==6-count && damageCalls==hits+count &&
+                created==wings+count-(!close && (t==0 || t==next)) &&
+                a->mActionState==51 && (t!=next || a->speedF==29.f),
+                "late=%d pause=%d contact=%d t=%d timer=%d body=%d hp=%d latch=%d",
+                late,pause,contact,t,int(a->mTimers[3]),bodySubmitted,int(a->health),int(a->mHitLatched));
+        }
+    }
+    // A full step after a pause, or a closing execute without its opener,
+    // can also own expiry. Reuse the prior native hit slot after a real gap.
+    for (unsigned steps : {1u,2u}) {
+        auto* a=mothFlight();
+        const unsigned hits=damageCalls;
+        mothStep(a,false,true);
+        for (int t=0;t<=14;++t) mothStep(a,t%2==0,t==14);
+        assert(a->mTimers[3]==1 && !a->mHitLatched && bodySubmitted);
+        if (steps==2) ++wwhd_t60_step_counter;
+        phase(true); wwhd_t60_steps=steps; wwhd_t60_dt=1.f/steps;
+        bodySubmitted=false;
+        assert(daGM_Execute(a));
+        hybridCheck("mini-protection",bodySubmitted && !a->mTimers[3] && damageCalls==hits+1,
+                    "protected contact replay on fallback N=%u",steps);
+        a->mBodyCyl.mObjTg.mRPrm=1;
+        wwhd_t60_steps=2;
+        mothStep(a,false);
+        hybridCheck("mini-protection",a->mTimers[3]==8 && damageCalls==hits+2,
+                    "fresh contact after fallback N=%u",steps);
+        mothStep(a,true);
+    }
+    for (int resetKind : {0,1,2}) {
+        auto* a=mothFlight();
+        mothStep(a,false,true); mothStep(a,true);
+        assert(a->mTimers[3]==8);
+        if (resetKind==0) ++a->mBsPcId;
+        if (resetKind==1) a->mTimers[3]=4;
+        if (resetKind==2) wwhd_t60_step_counter+=2;
+        mothStep(a,false);
+        hybridCheck("mini-protection",a->mTimers[3]==(resetKind==1?3:7),
+                    "stale closing phase %d",resetKind);
+    }
+    auto* a=mothFlight();
+    mothStep(a,false,true); mothStep(a,true);
+    phase(true); wwhd_t60_steps=1; wwhd_t60_dt=1;
+    assert(daGM_Execute(a) && a->mTimers[3]==7);
+    wwhd_t60_steps=2;
+    mothStep(a,false);
+    assert(a->mTimers[3]==7);
+    mothStep(a,true);
+    assert(a->mTimers[3]==6);
+
+    mode=0;
+    for (unsigned steps : {1u,2u}) {
+        a=mothFlight();
+        a->mTimers[3]=3;
+        wwhd_t60_steps=steps;
+        if (steps==2) {
+            mothStep(a,false);
+            assert(!bodySubmitted && a->mTimers[3]==3);
+        }
+        phase(true); wwhd_t60_dt=1.f/steps;
+        assert(daGM_Execute(a) && a->mTimers[3]==2 && wwhd_t60_dt==1.f/steps);
+    }
+    mode=1;
+}
 static void mothContacts() {
+    mothProtection();
     linkActor->current.pos.set(0,0,0);
     for (int late : {0,1}) {
         auto* a=reset<gm_class>(0x20000);

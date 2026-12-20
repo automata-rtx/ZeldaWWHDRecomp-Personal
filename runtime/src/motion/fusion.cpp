@@ -100,12 +100,17 @@ void Fusion::update(float dt, Vec3 gyro, Vec3 acc, int mode) {
     dt = std::min(dt, 0.1f);  // a stall (or a reconnected source) must not throw the aim around
     const float acc_len = acc.length();
     const bool have_acc = acc_len > 1e-4f;
+    // FORK: the precision sensor learns the same resting offset initially.
+    // Once calibrated, only motion inside its quiet band may update that
+    // estimate. A long, steady pan above the band must survive calibration.
+    constexpr float quiet = 0.0005f, full = 0.002f;  // rad/s, ~0.03 to 0.11 deg/s
+    const bool precision = profile_ == Profile::Precision;
     // bias: running average of the rate while the controller rests (rate small and steady, gravity
     // steady near 1 g). Before the first estimate the rate limit is loose (some controllers rest at
     // 5 deg/s), afterwards tight, so slow aiming never ends up in the bias.
     if (have_acc) {
         float acc_change = (acc - last_acc_h_).length();
-        float limit = calibrated() ? 0.06f : 0.2f;
+        float limit = calibrated() ? (precision ? quiet : 0.06f) : 0.2f;
         bool still = (gyro - bias_).length() < limit && (gyro - last_gyro_h_).length() < 0.03f &&
                      std::fabs(acc_len - 1.0f) < 0.1f && acc_change < 0.02f;
         still_time_ = still ? still_time_ + dt : 0;
@@ -117,7 +122,11 @@ void Fusion::update(float dt, Vec3 gyro, Vec3 acc, int mode) {
     }
     last_gyro_h_ = gyro;
     Vec3 w = gyro - bias_;
-    if (w.length() < kNoise) w = {};  // noise floor: a controller held still reports nothing
+    if (precision) {
+        const float speed = w.length();
+        if (speed <= quiet) w = {};
+        else if (speed < full) w = w * ((speed - quiet) / (full - quiet));
+    } else if (w.length() < kNoise) w = {};  // standard virtual GamePad
     rate_ = w.length();
     // gravity direction in the controller's frame: carried along by the gyro (a fixed world vector turns
     // against the body), pulled towards the accelerometer while it measures about 1 g (not shaken)

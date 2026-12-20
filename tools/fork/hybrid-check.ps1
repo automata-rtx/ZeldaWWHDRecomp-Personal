@@ -43,7 +43,8 @@ try {
     foreach ($name in 'hero_mode','fork_shader_merge','fork_jump_merge','hybrid_arrival','hybrid_enemy_flash','hybrid_valoo','hybrid_orbit','hybrid_pickup_audio','hybrid_link_contacts','hybrid_climb','hybrid_body_contact',
             'hybrid_lifts','hybrid_surfaces','hybrid_passengers','hybrid_decks',
     'hybrid_deform','hybrid_bridge','hybrid_lilypad','hybrid_collapsing','hybrid_trap_damage',
-            'hybrid_projectile_actors','hybrid_puzzles','hybrid_environment',
+            'hybrid_projectile_actors','hybrid_puzzles','hybrid_environment','hybrid_sail_motion','hybrid_sail_cloth',
+            'hybrid_magtail','hybrid_fairy','hybrid_gohma_intro',
             'hybrid_enemies','hybrid_knockback','hybrid_combat','hybrid_capture','hybrid_boko_drops',
             'hybrid_keese','hybrid_stalfos','hybrid_battle',
             'hybrid_boss_sand','hybrid_boss_rock','hybrid_boss_king',
@@ -88,7 +89,7 @@ try {
     & $Python -B tools/fork/hybrid_audit.py
     if ($LASTEXITCODE) { throw 'Scheduler or source inventory check failed' }
     $groups = @(
-        'area_sample|target_size|input_mapping|motion|t60|interp_.*|sdl_deck_gyro|camera_.*|reproj_camera|vsync.*',
+        'area_sample|target_size|input_mapping|motion|cannon_mouse|t60|interp_.*|sdl_deck_gyro|camera_.*|reproj_camera|vsync.*',
         'vulkan_display_pacing_policy|vulkan_smooth_defaults.*|controller_selection|controller_reapply|hid_gamepad',
         'present_observer_.*|vulkan_worker_present_policy|vulkan_display_timing_source|presentation_queue|present_worker',
         'display_fallback|display_obscured|fixed_seed|hidden_presentation|sdl_input|sdl_gamecube.*|move_button_startup',

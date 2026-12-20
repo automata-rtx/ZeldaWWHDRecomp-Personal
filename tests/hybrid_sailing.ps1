@@ -46,7 +46,9 @@ try {
         '        (void)yBits; float damping=.1f, step=.01f, minimum=.001f;'
         Get-SailingCode $weather '        forkWindChase(0, environment()' '        env = dKy_getWeatherEnvlight();'
         '}'
-        's16 cLib_addCalcAngleS(be<s16>* pValue, s32 target, s32 scale, s32 maxStep, s32 minStep) { assert(t60::dt()==1);'
+        's16 cLib_addCalcAngleS(be<s16>* pValue, s32 target, s32 scale, s32 maxStep, s32 minStep) {'
+        # A resumed cannon can reach the stationary tiller on just the closing step.
+        '    if (t60::dt()!=1) { assert(boat->mCurMode==MODE_CANNON_e && pValue==&boat->mTillerAngle && *pValue==target); return 0; }'
         $angle = Get-SailingCode $lib 's16 cLib_addCalcAngleS(be<s16>*' '/* 0200F428 */'
         $angle.Substring($angle.IndexOf('    s32 x = *pValue;'))
         '#include "d/actor/fork_sailing.h"'
@@ -60,6 +62,15 @@ try {
         Get-SailingCode $ship 'void daShip_c::setSelfMove' '/* 0247C300 */'
         Get-SailingCode $ship 'BOOL daShip_c::procPaddleMove()' '/* 0247BE9C */'
         Get-SailingCode $ship 'BOOL daShip_c::procSteerMove()' '/* 0247D684 */'
+        # Free aim. Skip only the attention search and locked target.
+        'static Ship60Carry s_ship60CannonX, s_ship60CannonY; static Ship60Once s_ship60CannonMove;'
+        Get-SailingCode $ship 'BOOL daShip_c::procCannon_init()' '    u32 attention = dComIfGp_ea() + 0x5804;'
+        Get-SailingCode $ship '    s16 prev0396 = mCannonAngleX;' '    if (target) {'
+        '{'
+        Get-SailingCode $ship '        BOOL rlock = CPad_R_LOCK_BUTTON(0);' '/* 0247D6EC */'
+        'void daShip_c::cannonSpawn() {'
+        Get-SailingCode $exec '            if (mProcVar0 == 30 && (sailing::active() ?' '            // HD: the cannon sight'
+        '}'
         'namespace {'
         Get-SailingCode "$src/f_op/f_op_actor_mng_2.cpp" 'struct T60ArcRecord' '/* 025D6894 */'
         'namespace t60c {'

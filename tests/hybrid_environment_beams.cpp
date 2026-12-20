@@ -2,6 +2,12 @@
 // an analytic intersection with a plane on the x axis.
 #include "SSystem/SComponent/c_cc_s.h"
 #include "d/fork_beam_server.h"
+#include "d/fork_poison_query.h"
+// Weather and collision units have their own bindings for this shape.
+#define cM3dGCyl WeatherCylinder
+#include "d/d_kankyo_rain_kazanbai_move.h"
+#undef cM3dGCyl
+static_assert(sizeof(WeatherCylinder)==sizeof(cM3dGCyl));
 #include <unordered_map>
 #include <cstdio>
 #include <cstdlib>
@@ -9,6 +15,69 @@
 #define CHECK(q) do {if(!(q)){std::fprintf(stderr,"beam line %d: %s\n",__LINE__,#q);std::exit(1);}}while(0)
 extern "C" __declspec(dllimport) void* __stdcall VirtualAlloc(void*,size_t,unsigned long,unsigned long);
 void ppc_trap(Cpu*,uint32_t){std::abort();}
+extern "C" void decomp_lcall(Cpu*, u32, u32, uint64_t*) { std::abort(); }
+void gmem_stack_fresh(u32 a, u32 n, u32) { __builtin_memset(PPC_MEM_BASE+a,0,n); }
+static unsigned queries;
+void gmem_call(Cpu* c, uint32_t addr, int, int, int) {
+    switch(addr) {
+    case 0x0256C8BC: c->r[3]=1; return;
+    case 0x02555D0C: c->r[3]=0x57000; return;
+    case 0x02516C14: {
+        unsigned m=c->r[3],n=gabi::load<unsigned>(m+0x40);
+        if(n<5) {
+            gabi::store<unsigned>(m+0x44+n*0x18,c->r[4]);
+            gabi::store<unsigned>(m+0x40,n+1);
+        }
+        return;
+    }
+    case 0x0200C79C:
+        CHECK(gabi::load<unsigned>(c->r[4]+0x1c)==0x1004B258);
+        c->r[3]=1;
+        return;
+    case 0x02015CF0: {
+        // Validate the actual guest argument order, particle and capsule.
+        auto* cy=gabi::at<cM3dGCyl>(c->r[4]);
+        CHECK(cy->mCenter.x==20 && cy->mCenter.y==8 && cy->mCenter.z==0);
+        CHECK(cy->mRadius==.5f && cy->mHeight==4.f);
+        CHECK(gabi::load<float>(c->r[3]+28)==.25f);
+        ++queries;
+        c->r[3]=gabi::load<float>(c->r[3]+12)>=19.25f;
+        return;
+    }
+    default: std::abort();
+    }
+}
+static bool weatherProbe(WeatherHelpers::POISON_EFF& e, bool light, float& x,float& y,float& z) {
+    using namespace RainMotion;
+    const u32 slot=gabi::ea(&e), state=e.mStatus, angle=0;
+    const fork60::poison::Position from{6,2,0};
+    const float random=.5f, ten=10, swirl=6, five=5, up=1, half=.5f;
+    auto poisonSine=[](u32){return 1.f;};
+    auto poisonCosine=[](u32){return 0.f;};
+    bool clearedHalf=false;
+#include "poison-half.inc"
+    return clearedHalf;
+}
+static bool curseAtCentre(WeatherHelpers::POISON_EFF& e) {
+    using namespace RainMotion;
+    auto* frame=at<PoisonMotionWork>(0x5a000);
+    const u32 slot=gabi::ea(&e), player=0x58000, link=player,current=player,hero=player;
+    auto poisonDistance=[](u32,u32){return 0.f;};
+    float distance=1;
+    e.mAlpha=1.f;
+    e.mSize=20.f;
+    frame->playerRadiusScale.value=1;
+    at<PoisonPlayer>(link)->mResetFlg0=0;
+#include "poison-curse.inc"
+    return (at<PoisonPlayer>(link)->mResetFlg0 & PoisonCurseFlag)!=0;
+}
+static void weatherTick(WeatherHelpers::POISON_EFF& e, bool clearedHalf) {
+    using namespace RainMotion;
+    u32 slot=gabi::ea(&e);
+    float verticalAlpha=1,zero=0;
+#include "poison-timer.inc"
+    CHECK(verticalAlpha==0);
+}
 unsigned wwhd_t60_steps=2,wwhd_t60_first=1,wwhd_t60_tick30=0,wwhd_t60_step_counter=100;
 float wwhd_t60_dt=.5f;
 static unsigned held;
@@ -69,7 +138,8 @@ static void rayPose(unsigned actor,float vertical) {
     gabi::store<float>(base+0x7c,1);
     gabi::store<float>(base+0x80,vertical);
 }
-extern "C" void wwhd_fork_held_light(){}
+static int heldProbes;
+extern "C" void wwhd_fork_held_light(){++heldProbes;}
 extern "C" void wwhd_fork_room_light(unsigned actor) {
     if(actor==receiverRoom) gabi::store<float>(actor+0x4a4+0x11c,normalY);
     else if(!skipClip) rayPose(actor,actor==left && !omitFront?-1.f:1.f);
@@ -148,16 +218,81 @@ static void orderedChecks(Scene* scene,std::string_view fault) {
     }
     (void)harpRay;
 }
+namespace dispatch {
+static int native, mid;
+static bool live;
+static bool dScnPlyAPI_checkPoisonCollision() { return live; }
+static void beforeMove(bool midpoint) {
+    struct { bool midpoint; } audio{midpoint};
+#include "poison-receiver.inc"
+}
+static struct { struct { int mCcS; } play; } game;
+static auto* dScnPly_gameInfo() { return &game; }
+constexpr int kT60W_Poison=64;
+static bool t60_world_runs(int) { return t60::tick30(); }
+static float t60_world_dt(int) { return 1.f; }
+static void dScnPlyAPI_calculatePoisonCollision() { ++native; }
+static void wwhd_fork_poison(unsigned) { ++mid; }
+static void run(bool simulate) {
+#include "poison-dispatch.inc"
+}
+}
 int main(int argc,char** argv){
     using namespace fork60::beam;
+    std::string_view fault=argc>1?argv[1]:"";
+    dispatch::beforeMove(true);
+    dispatch::live=true;
+    dispatch::beforeMove(false);
+    CHECK(heldProbes==0);
+    dispatch::beforeMove(true);
+    CHECK(heldProbes==1);
+    dispatch::run(false);
+    CHECK(!dispatch::mid && !dispatch::native);
+    dispatch::run(true);
+    CHECK(dispatch::mid==1 && !dispatch::native);
+    wwhd_t60_tick30=1;
+    dispatch::run(true);
+    CHECK(dispatch::mid==1 && dispatch::native==1);
     CHECK(VirtualAlloc(PPC_MEM_BASE,0x60000,0x3000,4)==PPC_MEM_BASE);
+    CHECK(VirtualAlloc(PPC_MEM_BASE+0x10040000,0x10000,0x3000,4)==PPC_MEM_BASE+0x10040000);
+    Cpu cpu{};
+    gabi::cpu=&cpu;
+    cpu.r[1]=0x5f000;
+    auto* env=gabi::at<WeatherHelpers::EnvironmentPackets>(0x57000);
+    env->mpPoisonPacket=0x48000;
+    env->mPoisonCount=2;
+    gabi::store<float>(WeatherHelpers::PoisonVerticalOffset,3.f);
+    gabi::store<float>(WeatherHelpers::PoisonMassRadius,.5f);
+    gabi::store<float>(WeatherHelpers::PoisonMassHeight,4.f);
     auto* scene=gabi::at<Scene>(0x40000);
     constexpr unsigned src=0x1000,lamp=0x10000,room=0x15000,det=0x18000,player=0x20000;
     auto* tri=shape(lamp,0x4bc,0x1e);
     auto* face=shape(room,0x4a4,0x110);
     auto* sphere=shape(det,0x464,0x1d5);
     auto* cyl=shape(player,0x79ec,0xa8);
-    for(int profile:{0x110,0x16f,0xa8}) for(int reversed:{0,1}) for(int control=0;control<=6;control++){
+    // An active shield uses Link's ordinary body registration. It must
+    // have a published, enabled ray, and a slot surviving mass admission.
+    for(int disabled:{0,1}) for(int paused:{0,1}) {
+        using namespace fork60::poison;
+        ++wwhd_t60_step_counter;wwhd_t60_tick30=0;held=0;
+        const unsigned m=gabi::ea(scene)+0x2854;
+        auto* body=shape(src,0x765c,0xa8);
+        auto* ray=shape(src,capsule,0xa8);
+        ray->mObjAt.mSPrm=disabled?14:15;
+        ray->mObjAt.mType=0x800000;
+        scene->mObjCount=scene->mObjTgCount=scene->mObjAtCount=scene->mObjCoCount=0;
+        scene->Set(body);
+        publish(src,src+7);
+        sample(scene,[](auto*,auto*){return false;});
+        CHECK(poisonRays.ready(gabi::ea(scene))==!disabled);
+        gabi::store<unsigned>(m+0x40,1);
+        gabi::store<unsigned>(m+0x44,src+capsule);
+        if(!paused) wwhd_fork_poison(gabi::ea(scene));
+        ++wwhd_t60_step_counter;wwhd_t60_tick30=1;
+        CHECK(wwhd_fork_poison_ready(0x48000)==(!paused && !disabled));
+        CHECK(!wwhd_fork_poison_ready(0x48000));
+    }
+    for(int profile:{0x110,0x16f,0xa8}) for(int reversed:{0,1}) for(int control=0;control<=7;control++){
         ++wwhd_t60_step_counter;wwhd_t60_tick30=0;wwhd_t60_first=1;
         held=profile==0xa8?src+7:0;
         unsigned offset=held?capsule:profile==0x110?mirror:harp;
@@ -165,9 +300,11 @@ int main(int argc,char** argv){
         auto* ray=shape(src,offset,profile);
         ray->mObjAt.mSPrm=profile==0x110?15:14;
         ray->mObjAt.mType=control==3?2:0x800000;
+        gabi::store<unsigned>(src+offset+0x50,control==7 && fault!="poison-disabled"?8:0);
         ray->mObjAt.mRPrm=1;
         gabi::store<float>(src+offset+0x7c,1.f);
         gabi::store<float>(src+offset+0x118,0.f);
+        gabi::store<float>(src+offset+0x134,.25f);
         gabi::store<float>(src+offset+0x124,control==1?19.f:20.f);
         gabi::store<float>(room+0x4a4+0x118,control==4?1.f:-1.f);
         const bool stale = argc>1 && argv[1][0]=='s' && held;
@@ -186,12 +323,81 @@ int main(int argc,char** argv){
         sample(scene,[](auto* a,auto*){return gabi::load<float>(gabi::ea(a)+0x118)<=20.f &&
             gabi::load<float>(gabi::ea(a)+0x124)>=20.f;});
         CHECK(!scene->mObjAtCount && ray->mObjAt.mRPrm==1 && !tri->mObjTg.mRPrm);
+        // Real particle layout, world-space center and the clipped end point.
+        auto* p=gabi::at<WeatherHelpers::dKankyo_poison_Packet>(0x48000);
+        p->mBasePos.x=12.f; p->mBasePos.y=7.f;
+        auto& e=p->mEff[0];
+        e.mPos.x=8.f; e.mPos.y=4.f; e.mStatus=1; e.mWaitTimer=0;
+        p->mEff[1].mStatus=2; p->mEff[1].mWaitTimer=23;
+        const bool clear=profile!=0x110 && (control==0||control==4);
+        CHECK(!poisonRays.ready(gabi::ea(scene)+4));
+        auto previous=poisonRays;
+        const unsigned m=gabi::ea(scene)+0x2854;
+        gabi::store<unsigned>(m+0x40,0);
+        if(fault=="poison-stale") ++poisonRays.stamp;
+        queries=0;
+        fork60::poison::wwhd_fork_poison(gabi::ea(scene));
+        CHECK(!fork60::poison::wwhd_fork_poison_ready(0x48000));
         ++wwhd_t60_step_counter;wwhd_t60_tick30=1;wwhd_t60_first=0;
-        bool hit=control==0||control==4;
+        CHECK(!fork60::poison::wwhd_fork_poison_ready(0x48030));
+        bool ready=fork60::poison::wwhd_fork_poison_ready(0x48000);
+        CHECK(ready==(clear || (profile!=0x110 && control==1)));
+        CHECK(!fork60::poison::wwhd_fork_poison_ready(0x48000));
+        if(ready) {
+            using namespace fork60::poison;
+            float x=10,y=6,z=0;
+            bool crossed=weatherProbe(e,ready,x,y,z);
+            CHECK(crossed==clear && queries==1);
+            CHECK(x==(clear?11:10) && y==(clear?8.5f:6) && z==0);
+            CHECK(curseAtCentre(e)==!clear);
+            if(crossed) {
+                CHECK(e.mWaitTimer==60 && e.mStatus==2 && e.mPos.y==y);
+                CHECK(!weatherProbe(e,true,x,y,z) && queries==1);
+                weatherTick(e,fault!="poison-early");
+                CHECK(e.mWaitTimer==60);
+                weatherTick(e,false);
+                CHECK(e.mWaitTimer==59);
+            }
+        }
+        CHECK(p->mEff[1].mWaitTimer==23);
+        wwhd_t60_tick30=0;
+        CHECK(!previous.ready(gabi::ea(scene)));
+        wwhd_t60_tick30=1;
+        bool hit=control==0||control==4||control==7;
         CHECK(lit(lamp,lamp+7)==hit && lit(det,det+7)==hit);
-        CHECK(lit(room,room+7)==(control==0));
+        CHECK(lit(room,room+7)==(control==0||control==7));
         CHECK(stamped(player+0x79ed,player+7,1)==hit);
         CHECK(!lit(lamp,lamp+8));
+    }
+    // The manager keeps its five slots and the last eligible intersection.
+    // Both a live Link and a temporarily published Link use this path.
+    for(int slot=0;slot<=5;++slot) for(bool blocked:{false,true}) {
+        using namespace fork60::poison;
+        wwhd_t60_tick30=0;
+        const unsigned a=src+capsule, other=0x1a000, m=gabi::ea(scene)+0x2854;
+        gabi::store<unsigned>(a,15);
+        gabi::store<unsigned>(a+0x50,0);
+        gabi::store<unsigned>(a+0x10,0x800000);
+        gabi::store<float>(a+0x134,.25f);
+        gabi::store<float>(a+0x124,20.f);
+        gabi::store<unsigned>(other,1);
+        gabi::store<unsigned>(other+0x114,0x1004B258);
+        poisonRays.begin(gabi::ea(scene));
+        poisonRays.add(a,false);
+        gabi::store<unsigned>(m+0x40,5);
+        for(int i=0;i<5;++i)
+            gabi::store<unsigned>(m+0x44+i*0x18,i==slot?a:((i<slot||blocked)?other:0));
+        wwhd_fork_poison(gabi::ea(scene));
+        ++wwhd_t60_step_counter; wwhd_t60_tick30=1;
+        bool ready=wwhd_fork_poison_ready(0x48000);
+        CHECK(ready==(slot!=5));
+        if(ready) CHECK(wwhd_fork_poison_cross(8,4,0)==(!blocked||slot==4));
+    }
+    for(float d:{-4.f,0.f,4.f}) for(float origin:{6.f,8.f,10.f}) {
+        float x=origin+d,y=4,z=0;
+        bool ok=fork60::poison::advance({origin,4,0},x,y,z,0,4,0,
+            [](float x,float,float){return x==8;});
+        CHECK(ok==(origin+.5f*d==8) && y==(ok?6:4));
     }
     orderedChecks(scene,argc>1?argv[1]:"");
     std::puts("Hybrid environment beams: both orders, moving wall, competing reflections and stale hits passed");

@@ -13,9 +13,9 @@ $fixtures = [ordered]@{
     blade = 'sword-handoff'
     projectile_flight = 'arrow-water','arrow-rebound'
     st_parts = 'head-damage','upper-landing','paused-flight'
-    rope_lifts = 'rope-hint'
-    sailing = 'swift-wind'
-    water = 'landing-turn'
+    rope_lifts = 'rope-hint','rope-support','rope-release','rope-lava','rope-damage'
+    sailing = 'swift-wind','cannon-fire','cannon-gate','cannon-aim'
+    water = 'landing-turn','boss-warp'
     vegetation = 'grass-draw'
     plants = 'flower-draw'
 }

@@ -12,6 +12,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 #include "dsu.h"
@@ -45,6 +46,7 @@ const bool g_log = getenv("WWHD_GYRO_LOG") != nullptr;  // raw samples and the a
 
 struct Device {
     Fusion fusion;
+    Fusion precision{Fusion::Profile::Precision};  // independent bias and gravity
     bool resume = false;       // FORK: don't integrate the interval spent in the overlay
     uint64_t last_ns = 0;
     Clock::time_point seen{}, moved{}, log_at{};
@@ -56,10 +58,14 @@ struct Device {
     Vec3 last_gyro, last_acc;
 };
 constexpr uint64_t kNone = ~0ull, kDsuDevice = ~1ull, kPhoneDevice = ~2ull, kRemoteDevice = ~3ull;
+bool is_controller(uint64_t id) { return id < kRemoteDevice; }  // exclude all four reserved IDs, including in Auto
 std::map<uint64_t, SensorPair> g_sensor_reports; // FORK: includes devices that haven't produced a pair yet
 std::map<uint64_t, Device> g_devices;   // controllers, DSU slot and this device (distinct reserved ids)
 uint64_t g_active = kNone;              // the device that turns the virtual GamePad
 Aim g_pending;                          // the active device's aim not yet read by the game
+Aim g_precision_pending;
+std::optional<Aim> g_precision_last;
+uint64_t g_vpad_serial = 0;
 VirtualPad g_pad;                       // the one virtual GamePad all sources turn
 std::unique_ptr<dsu::Client> g_dsu;
 VpadMotion g_last;                      // the previous read's values (repeated reads)
@@ -71,6 +77,12 @@ float g_recalibrate_prev[2] = {};       // pad, key: held at the previous poll
 bool g_stick_out = false, g_stick_logged = false;
 float g_stick_x = 0, g_stick_y = 0;
 Clock::time_point g_stick_since{};
+
+// Discard unread sensor turns together on capture, reset or source change.
+void discard_motion() {
+    g_pending = g_precision_pending = {};
+    g_precision_last.reset();
+}
 
 double secs(Clock::duration d) { return std::chrono::duration<double>(d).count(); }
 std::string device_name(uint64_t id) {
@@ -109,6 +121,11 @@ void feed(uint64_t id, uint64_t t_ns, Vec3 gyro_h, Vec3 acc_h) {
     d.last_acc = acc_h;
     d.fusion.update(dt, gyro_h, acc_h, g_settings.tuning.axis);
     const Aim aim = d.fusion.take();
+    Aim precision;
+    if (is_controller(id)) {
+        d.precision.update(dt, gyro_h, acc_h, g_settings.tuning.axis);
+        precision = d.precision.take();
+    }
     const bool moving = d.fusion.rate() > kMoving;
     if (moving) d.moved = now;
     bool take_over = g_active == kNone || !g_devices.count(g_active);
@@ -119,9 +136,12 @@ void feed(uint64_t id, uint64_t t_ns, Vec3 gyro_h, Vec3 acc_h) {
     if (take_over && g_active != id) {
         log_msg("[gyro] motion from %s", device_name(id).c_str());
         g_active = id;
-        g_pending = {};
+        discard_motion();
     }
-    if (g_active == id) g_pending = g_pending + aim;
+    if (g_active == id) {
+        g_pending = g_pending + aim;
+        g_precision_pending = g_precision_pending + precision;
+    }
     d.logged_aim = d.logged_aim + aim;
     if (g_log && secs(now - d.log_at) >= 0.5) {
         const double span = d.log_at.time_since_epoch().count() ? secs(now - d.log_at) : 0.5;
@@ -287,7 +307,7 @@ void set_settings(const Settings& in) {
             g_devices.clear();
             g_sensor_reports.clear(); // FORK: don't report the old source
             g_active = kNone;
-            g_pending = {};
+            discard_motion();
             g_mouse_dx = g_mouse_dy = 0;
         }
         restart_dsu = source_changed || (dsu_changed && s.source == kCemuhook);
@@ -324,7 +344,7 @@ void remote_sample(uint64_t t_ns, const float gyro[3], const float accel[3], int
 }
 static void remote_reset_locked() {
     g_devices.erase(kRemoteDevice);
-    if (g_active == kRemoteDevice) { g_active = kNone; g_pending = {}; }
+    if (g_active == kRemoteDevice) { g_active = kNone; discard_motion(); }
 }
 void set_remote_paused(bool paused) {
     // FORK: discard unread turns at capture entry, serialized with remote_sample and vpad.
@@ -345,7 +365,7 @@ void set_touch_play(bool touch) {
         std::lock_guard lk(g_mu);
         if (g_settings.source == kAuto) {  // the other sensors take over: no turn carried across
             g_active = kNone;
-            g_pending = {};
+            discard_motion();
             log_msg("[gyro] automatic: %s", touch ? "this device (touch play)" : "the controller");
         }
     }
@@ -358,7 +378,7 @@ int effective_source() {
 void device_reset() {
     std::lock_guard lk(g_mu);
     g_devices.erase(kPhoneDevice);
-    if (g_active == kPhoneDevice) { g_active = kNone; g_pending = {}; }
+    if (g_active == kPhoneDevice) { g_active = kNone; discard_motion(); }
 }
 bool wants_device_sensors() {
     return g_wants_device_sensors.load(std::memory_order_relaxed);
@@ -374,7 +394,7 @@ void controller_gone(uint64_t device) {
     if (g_devices.erase(device) && (g_settings.source == kController || g_settings.source == kAuto)) log_msg("[gyro] %s disconnected", device_name(device).c_str());
     if (g_active == device) {
         g_active = kNone;
-        g_pending = {};
+        discard_motion();
     }
 }
 bool wants_controller_sensors() {
@@ -424,8 +444,11 @@ bool aiming() {
 
 void recalibrate() {
     std::lock_guard lk(g_mu);
-    for (auto& [id, d] : g_devices) d.fusion.recalibrate();
-    g_pending = {};
+    for (auto& [id, d] : g_devices) {
+        d.fusion.recalibrate();
+        d.precision.recalibrate();
+    }
+    discard_motion();
     g_mouse_dx = g_mouse_dy = 0;
     log_msg("[gyro] recalibrating: the bias is learnt anew when the controller rests");
 }
@@ -468,22 +491,32 @@ void right_stick(float x, float y) {
     }
 }
 
-#if WWHD_DECOMP
+bool precision_vpad(Aim& out, uint64_t* serial) {
+    std::lock_guard lk(g_mu);
+    if (serial) *serial = g_vpad_serial;
+    out = g_precision_last.value_or(Aim{});
+    return g_precision_last.has_value();
+}
+
 // FORK: the same pending angles VPADRead will take, without advancing
 // fusion, clearing the buffers or rotating the virtual GamePad.
-Aim hybrid_pending() {
+static Aim preview(bool precision) {
     std::lock_guard lk(g_mu);
     if (!g_aiming || g_settings.source == kOff || !test_turns().empty()) return {};
-    if (g_settings.source != kMouse) return g_settings.tuning.apply(g_pending);
+    if (g_settings.source != kMouse)
+        return g_settings.tuning.apply(precision && is_controller(g_active) ? g_precision_pending : g_pending);
     if (g_mouse_look) return {};
     const float k = g_settings.mouse_degrees / kRadToDeg;
     return g_settings.tuning.apply({g_mouse_dx * k, -g_mouse_dy * k});
 }
-#endif
+Aim hybrid_pending() { return preview(false); }
+Aim hybrid_pending_precision() { return preview(true); }
 
 VpadMotion vpad(bool repeat) {
     std::lock_guard lk(g_mu);
     if (repeat) return g_last;
+    ++g_vpad_serial;
+    g_precision_last.reset();
     const auto now = Clock::now();
     const float dt = g_last_read.time_since_epoch().count() ? (float)secs(now - g_last_read) : 0.0f;
     g_last_read = now;
@@ -507,7 +540,10 @@ VpadMotion vpad(bool repeat) {
     } else if (g_settings.source == kController || g_settings.source == kCemuhook || g_settings.source == kDevice ||
                g_settings.source == kAuto) {
         aim = g_settings.tuning.apply(g_pending);
-        g_pending = {};
+        // Consume both on every physical read, even outside precision views.
+        // Only the standard aim ever rotates the shared GamePad.
+        if (is_controller(g_active)) g_precision_last = g_settings.tuning.apply(g_precision_pending);
+        g_pending = g_precision_pending = {};
         auto it = g_devices.find(g_active);
         // FORK: paused fusion doesn't mean the SDL streams have stopped.
         if (it != g_devices.end() && !it->second.resume && !it->second.stalled && secs(now - it->second.seen) > 1.0) {
@@ -536,7 +572,7 @@ void report_sensors(uint64_t id, const SensorPair* pair) {
     else g_sensor_reports.erase(id);
     if (!pair || !pair->have_accel || !pair->live(sensor_ms())) {
         if (auto it = g_devices.find(id); it != g_devices.end()) it->second.resume = true;
-        if (g_active == id) g_pending = {};
+        if (g_active == id) discard_motion();
     }
 }
 

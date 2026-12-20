@@ -4,7 +4,7 @@ checkout (git archive, unpacked as setup unpacks GitHub's archive), so setup use
 tools/fork/build-windows.sh and before tools/fork/setup-dev.sh. Usage: seed-decomp-src.py REPO_ROOT [DEV_DIR]"""
 import json,os,subprocess,sys,tempfile
 root_repo=sys.argv[1]
-dev=sys.argv[2] if len(sys.argv)>2 else 'F:/DevelopmentProjects/WWHD-dev'
+dev=sys.argv[2] if len(sys.argv)>2 else (os.environ.get('WWHD_DEV') or 'F:/DevelopmentProjects/WWHD-upstream')
 sys.path.insert(0,os.path.join(root_repo,'tools','installer')); import decomp_setup as d
 m=json.load(open(os.path.join(dev,'sdk','manifest.json')))
 def find(o):

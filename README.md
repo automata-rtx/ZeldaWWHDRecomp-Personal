@@ -1,6 +1,6 @@
 # The Legend of Zelda: The Wind Waker HD — native port (macOS, Linux, Windows, Android)
 
-**Personal fork** · [Features, controls and Windows decomp build](docs/fork/README.md)
+**Personal fork** · [Features and controls](docs/fork/README.md) · [Windows build](docs/fork/build.md) · [Playtested baseline on main](docs/fork/upstream-integration.md)
 
 [![Discord](https://img.shields.io/badge/Discord-Join%20the%20community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/dhFYzCJUAm)
 

@@ -115,6 +115,9 @@
 #include "../motion/motion.h"
 #include "runtime.h"
 #include "../editor/editor_game.h"
+#if defined(_WIN32) || WWHD_DECOMP
+#include "../fork/scope_camera.h" // FORK
+#endif
 #if WWHD_DECOMP
 #include "../t60/t60.h"
 #endif
@@ -164,8 +167,7 @@ float g_direct_dx = 0, g_direct_dy = 0;  // this step's movement in degrees, res
 float g_mouse_rx = 0, g_mouse_ry = 0;    // proportional fallback, stable across repeated pad reads
 float g_direct_own_dx = 0, g_direct_own_dy = 0;  // the last snapshot's own movement (without what it kept)
 uint64_t g_direct_own_step = ~0ull;              // its step
-uint64_t g_cannon_step = ~0ull;
-float g_cannon_x = 0, g_cannon_y = 0;
+camera_mouse::Cannon g_cannon;
 uint64_t g_sample_step = ~0ull;
 uint64_t g_move_step = 0;       // logic step of the last mouse movement
 float g_wheel = 0;              // wheel movement not yet used
@@ -416,9 +418,13 @@ void filter_pad(input::PadState& s) {
     const bool look = mouse_active && aim;
     // FORK: relative input belongs to a physical read. Keep the original
     // clock for gesture timeouts and mouse ownership.
-    uint64_t sample = now;
 #if WWHD_DECOMP
-    sample = fork::hybrid::sampleKey(now);
+    const auto inputSample = fork::hybrid::inputSample(now);
+    const uint64_t sample = inputSample.key;
+    const bool half = inputSample.half;
+#else
+    const uint64_t sample = now;
+    const bool half = false;
 #endif
     static uint64_t lastLookSample = ~0ull;
     if (look && lastLookSample != sample) {
@@ -449,24 +455,10 @@ void filter_pad(input::PadState& s) {
     bool active = (mouse_active && !look) || swipe;
     bool stick_free = std::fabs(s.rx) < 0.2f && std::fabs(s.ry) < 0.2f;
     if (cannon && mouse_active) {
-        // The cannon consumes left-stick input, not the camera's right stick or gyro. Consume
-        // mouse deltas once per logic step even when WASD/a physical stick wins, so they cannot
-        // accumulate into a jump when that input is released. Repeated pad reads see one sample.
-        if (g_cannon_step != now) {
-            g_cannon_step = now;
-            const float scale = mouse_sensitivity() / camera_swipe::kNominalSensitivity;
-            g_cannon_x = camera_mouse::fallback_stick(g_dx * scale) *
-                camera_invert::mouse_yaw_sign(invert_camera_x_on());
-            g_cannon_y = camera_mouse::fallback_stick(-g_dy * scale) *
-                camera_invert::mouse_pitch_sign(input_map::invert_camera_y());
-            g_dx = g_dy = 0;
-            if (trace_on() && (g_cannon_x != 0 || g_cannon_y != 0))
-                trace("cannon mouse lx=%.3f ly=%.3f", g_cannon_x, g_cannon_y);
-        }
-        if (std::fabs(s.lx) < 0.2f && std::fabs(s.ly) < 0.2f) {
-            s.lx = g_cannon_x;
-            s.ly = g_cannon_y;
-        }
+        const bool fresh = g_cannon.apply(sample, half, g_dx, g_dy, mouse_sensitivity(),
+                                          invert_camera_x_on(), input_map::invert_camera_y(), s.lx, s.ly);
+        if (fresh && trace_on() && (g_cannon.x != 0 || g_cannon.y != 0))
+            trace("cannon mouse lx=%.3f ly=%.3f", g_cannon.x, g_cannon.y);
         g_synth = false;
         g_direct_dx = g_direct_dy = g_mouse_rx = g_mouse_ry = 0;
         g_sample_step = ~0ull;
@@ -508,7 +500,7 @@ void filter_pad(input::PadState& s) {
     } else {
         g_synth = false;
     }
-    if (!cannon || !mouse_active) g_cannon_step = ~0ull;
+    if (!cannon || !mouse_active) g_cannon = {};
     // left click while aiming an item: that item's button
     if (mouse_active && g_left && input_map::key_users(input_map::current(), input_map::kMouse1).empty()) {
         uint32_t p = link_proc();
@@ -593,7 +585,11 @@ using namespace mods;
 // an identity gyro read (including the game's disabled option) cannot enable
 // prediction. The subject ease point excludes the lock-on branch.
 namespace input { bool hybrid_axes(PadState&, PadState&); }
-namespace motion { Aim hybrid_pending(); }
+// FORK: keep the first half's integrated gyro turn on the closing step.
+extern "C" __attribute__((visibility("default"))) unsigned wwhd_fork_scope_live(uint32_t cam) {
+    motion::Aim a;
+    return fork::scope::active(cam) && ld8(cam + 0x381) && motion::precision_vpad(a);
+}
 namespace fork::hybrid_camera {
 static Observation& observe(uint32_t body) {
     const unsigned e = hybrid::epoch();
@@ -630,7 +626,7 @@ std::optional<Sample> live(const Observation& real) {
                    g_dy * k * camera_invert::mouse_pitch_sign(input_map::invert_camera_y())};
     }
     if (aim && real.gyroScale.x != 0) {
-        const auto p = ::motion::hybrid_pending();
+        const auto p = real.precision ? ::motion::hybrid_pending_precision() : ::motion::hybrid_pending();
         s.delta.x += p.yaw * real.gyroScale.x;
         s.delta.y += p.pitch * real.gyroScale.y;
     }
@@ -910,6 +906,21 @@ extern "C" void site_02506CEC(Cpu* c) {
     const uint32_t cam = c->r[27];
     const uint32_t style = ld32(cam + 0x384), flags = ld16(GD(0x1004487C) + style * 0x84 + 0x80);
     if (flags & 0x20) return;  // a style that reads the input as an absolute angle (none of the game's subject styles)
+    double k = c->f[31].ps0;
+    // the telescope / Picto Box zoom slow-down, as the game applies it after this point (k x (1 - slow x zoom))
+    const uint32_t pad = ld32(cam + 0x124);
+    if ((flags & 0x10) && !(ld32(GD(0x1046F0B0) + GI(pad * 16 + 0x5CD8)) & 0x2000))
+        k = (float)(k - (float)(k * ldf32(cam + 0x770)) * ldf32(cam + 0x390));
+#if defined(_WIN32) || WWHD_DECOMP
+    [[maybe_unused]] double gyroK = k;
+    if (g_in_subject_camera && g_subject_own_angle && (flags & 0x10) &&
+        (fork::scope::precision() || fork::scope::fov())) {
+        float x = (float)c->f[22].ps0, y = (float)c->f[0].ps0;
+        gyroK = fork::scope::camera(cam).sample(cam, x, y, c->f[31].ps0, k, c->f[28].ps0, c->f[27].ps0);
+        c->f[22].ps0 = c->f[22].ps1 = x;
+        c->f[0].ps0 = c->f[0].ps1 = y;
+    }
+#endif
 #if WWHD_DECOMP
     // FORK: only the GamePad branch reaches this site. The mouse camera
     // adds its own step-corrected input below, so keep it out of this scale.
@@ -920,17 +931,12 @@ extern "C" void site_02506CEC(Cpu* c) {
         c->f[0].ps0 = c->f[0].ps1 = y;
     }
 #endif
-    double k = c->f[31].ps0;
-    // the telescope / Picto Box zoom slow-down, as the game applies it after this point (k x (1 - slow x zoom))
-    const uint32_t pad = ld32(cam + 0x124);
-    if ((flags & 0x10) && !(ld32(GD(0x1046F0B0) + GI(pad * 16 + 0x5CD8)) & 0x2000))
-        k = (float)(k - (float)(k * ldf32(cam + 0x770)) * ldf32(cam + 0x390));
 #if WWHD_DECOMP
     if (fork::hybrid::active()) { // FORK: use the actual gyro branch and style, including zoom and swim
         auto& o = fork::hybrid_camera::observe(cam);
         const float x = (float)c->f[22].ps0, y = (float)c->f[0].ps0;
-        if (std::abs(x) + std::abs(y) > .0001f) {
-            o.gyroScale = {float(30 * k * c->f[28].ps0), float((c->r[31] ? 30 : -30) * k * c->f[27].ps0)};
+        if (std::abs(x) + std::abs(y) > .0001f || (g_in_subject_camera && fork::scope::camera(cam).direct)) {
+            o.gyroScale = {float(30 * gyroK * c->f[28].ps0), float((c->r[31] ? 30 : -30) * gyroK * c->f[27].ps0)};
             o.sample.delta = {x, y};
         }
     }
@@ -988,6 +994,10 @@ static bool mouse_looked() {
     return recent(g_look_used_step, 8);
 }
 extern "C" void site_02508380(Cpu* c) {
+#if defined(_WIN32) || WWHD_DECOMP
+    if (g_in_subject_camera && fork::scope::camera(g_cam.load()).direct)
+        c->f[1].ps0 = c->f[1].ps1 = 1.0;
+#endif
     if (mouse_looked()) c->f[1].ps0 = c->f[1].ps1 = camera_mouse::kMouseViewEase;
 }
 // U: r3 points at the difference to ease (target - view, s16 at sp+0x12), sp+0x08 is the yaw the subject angle added
@@ -997,6 +1007,16 @@ extern "C" void site_02508380(Cpu* c) {
 // view goes to Link's facing. The telescope and Picto Box (procScope: Link follows the camera) are right as they are.
 // The decomp build's point (camera_points.cpp wwhd_camera_ease) passes DIFF and ANG, its own locals, to subject_ease_u.
 void subject_ease_u(Cpu* c, uint32_t diff, uint32_t ang) {
+#if defined(_WIN32) || WWHD_DECOMP
+    if (g_in_subject_camera) {
+        auto& scope = fork::scope::camera(g_cam.load());
+        if (scope.direct) {
+            scope.unlocked = true;
+            scope.added = int16_t(ld16(ang));
+            c->f[1].ps0 = c->f[1].ps1 = 1.0;
+        }
+    }
+#endif
 #if WWHD_DECOMP
     if (fork::hybrid::active() && g_in_subject_camera) // FORK
         fork::hybrid_camera::observe(g_cam.load()).sample.view = fork::hybrid_camera::View::aim;
@@ -1047,9 +1067,29 @@ extern "C" void hook_025071FC(Cpu* c) {
     g_cam.store(c->r[3], std::memory_order_relaxed);
     const uint32_t cam = c->r[3];
     g_subject_own_angle = ld8(cam + 0x381) != 0;  // m37D: CalcSubjectAngle not yet run this step (site_025083C4)
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::camera(cam).begin(cam);
+#endif
     g_in_subject_camera = true;
     f_025071FC_orig(c);
     g_in_subject_camera = false;
+#if defined(_WIN32) || WWHD_DECOMP
+    fork::scope::camera(cam).finish(cam);
+#endif
+#if WWHD_DECOMP
+    const auto& scope = fork::scope::camera(cam);
+    if (scope.direct && scope.unlocked && fork::hybrid::active()) {
+        auto& o = fork::hybrid_camera::observe(cam);
+        o.precision = true;
+        constexpr double degrees = 360. / 65536;
+        o.scopeAngle = {float(-scope.pose.u * degrees), float(scope.pose.v * degrees)};
+        for (int i=0; i<3; ++i) {
+            o.scopeEye[i] = ldf32(cam + 0x50 + 4*i);
+            o.scopeCenter[i] = ldf32(cam + 0x44 + 4*i);
+        }
+        fork::hybrid_camera::scopes[ld32(cam + 0x120) == 1] = o;
+    }
+#endif
     if (trace_on()) {
         const uint32_t style = ld32(cam + 0x384), row = GD(0x1004487C) + style * 0x84;
         trace("subject: style %u flags %04X pitch max %.1f speed %.4f yaw max %.1f slow %.3f m384 %.5f m388 %.5f m38C %.3f U %d V %d",

@@ -494,7 +494,8 @@ void set_menu_buttons(input::PadState& s, uint32_t menu);  // menu_on / menu_off
 struct MenuGate {
     int8_t in_play = -1;  // -1: the first read (nothing to hold back yet)
     uint32_t last = 0, held_back = 0;
-    uint32_t apply(const input::PadState& s, bool in_play);
+    uint32_t previous_other = 0; // the preceding read under the opposite mapping
+    uint32_t apply(const input::PadState& s, bool in_play, bool preserve_fresh = false);
 };
 // The controller inputs the overlay (Settings, its on-screen keyboard) reads as confirm, back, X and Y for
 // a binding set: Menu confirm / Menu back when bound, else the A / B inputs; X or Y on one of those two moves

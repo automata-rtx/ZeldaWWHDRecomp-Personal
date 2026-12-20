@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 <#
 .SYNOPSIS
-Run one hidden Windows decomp scenario against the WWHD-dev install.
+Run one hidden Windows decomp scenario against the active development install.
 .DESCRIPTION
 Uses the live Vulkan caches in place (normal runtime checkpoint writes apply).
 Only cking.sav is seeded into a fresh build/hybrid-scenario run directory.
@@ -34,7 +34,7 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($Mode -ne 'hybrid' -and $PSBoundParameters.ContainsKey('Fps')) { throw '-Fps applies only to hybrid.' }
 if ($Mode -eq 'switch' -and $Seconds -lt 9) { throw 'The switch scenario requires at least nine seconds.' }
-$data = if ($env:WWHD_DEV) { Join-Path $env:WWHD_DEV 'data' } else { 'F:\DevelopmentProjects\WWHD-dev\data' }
+$data = if ($env:WWHD_DEV) { Join-Path $env:WWHD_DEV 'data' } else { 'F:\DevelopmentProjects\WWHD-upstream\data' }
 $data = (Resolve-Path -LiteralPath $data).Path
 if (Get-Process -Name 'wwhd-decomp' -ErrorAction SilentlyContinue) {
     throw 'Close the running decomp instance before using the shared cache.'
@@ -43,7 +43,7 @@ $exe = "$data\bin\wwhd-decomp.exe"
 $cache = "$data\user\shader-prebuild\live"
 $seed = "$data\save\user\cking.sav"
 foreach ($path in @($exe, "$data\game\content", "$cache\vulkan-shaders\spirv.bin", $seed)) {
-    if (!(Test-Path -LiteralPath $path)) { throw "Missing WWHD-dev prerequisite $path" }
+    if (!(Test-Path -LiteralPath $path)) { throw "Missing development install prerequisite $path" }
 }
 $size = (Get-Item -LiteralPath $seed).Length
 if (!$size -or $size -gt 64KB) { throw "Unexpected cking.sav size ($size bytes)" }

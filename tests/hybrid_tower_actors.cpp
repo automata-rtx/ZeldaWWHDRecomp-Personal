@@ -51,7 +51,7 @@ struct cXyz {
 struct csXyz {short x{},y{},z{};};
 struct fopAc_ac_c {
     u32 mBsPcId=9,actor_status=0;
-    struct {cXyz pos;csXyz angle;} current;
+    struct {cXyz pos;csXyz angle; int roomNo{};} current;
     csXyz shape_angle;
     cXyz speed,eyePos,scale{1,1,1};
     struct {cXyz position; u32 flags{};} attention_info;
@@ -206,11 +206,40 @@ void checkFlight(){
 
 int registrations{},terrain{},landings{};
 u32 play_bomb(){return 0;}
-void bomb_cCcS_Set(u32,Sphere*){++registrations;}
+int blastHits{}, blastMass{}, flightMasses{}, removed{};
+void bomb_cCcS_Set(u32,Sphere* s){
+    ++registrations;
+    if (s->mObjAt.mSPrm&1) {
+        assert(s->radius==200 && !(s->mObjCo.mSPrm&1) && !(s->mObjTg.mSPrm&1));
+        ++blastHits;
+    }
+}
+void bomb_dCcMassS_Mng_Set(u32,Sphere* s,int){
+    if(s->mObjAt.mSPrm&1) ++blastMass; else ++flightMasses;
+}
 void bomb_daObj_make_land_effect(...){++landings;}
 void bomb_cLib_addCalc(...){std::abort();}
 struct daBomb_c:fopAc_ac_c {
-    enum {ATTR_STATE_20,STATE_4,STATE_5,STATE_7};
+    enum {ATTR_STATE_10=0x10,ATTR_STATE_20=0x20,ATTR_STATE_200=0x200,STATE_4=4,STATE_5=5,STATE_7=7};
+    int mExplodeCcTimer{},mExplodeFrame{},mExplodeCcSet{},mWaterExplodeEffDone{},mFireEffectSet{},mFuseLit{};
+    unsigned mMassCounter{};
+    cXyz mFusePos,mFusePos2,mFusePos3,injectedWind;
+    bool submerged=false;
+    int state() const { return mType!=2?1:mFunc.f==3?0:4; }
+    void dispatch(){if(mFunc.f==1)procWait();else if(mFunc.f==3)nextBlast();else std::abort();}
+    void nextBlast();
+    BOOL execute();
+    bool procExplode_init();
+    bool checkExplodeCc_cannon();
+    bool checkExplodeBg_cannon();
+    bool checkExplodeTimer();
+    void makeWaterEffect();
+    void set_real_shadow_flag(){}
+    void anm_play_nut(){std::abort();}
+    void makeFireEffect(...){}
+    bool chk_water_in(){return submerged;}
+    bool chk_lava_hit(){return false;}
+    bool chk_dead_zone(){return false;}
     struct {int i=-1;unsigned f=2;} mFunc;
     int mType{},mThrown{},mNoGravityTime{},mDeleteReq{},mNoHit{},mRestTime=20;
     Sphere mSph;
@@ -218,8 +247,8 @@ struct daBomb_c:fopAc_ac_c {
     struct {unsigned m_flags{};int m_gnd{};} mAcch;
     struct {s16 m_wall_angle_y{};} mCir;
     int walls{},matrices{},wind{};
-    bool chk_state(int){return false;}
-    void set_wind_vec(){++wind;}
+    bool chk_state(int s){return s==state();}
+    void set_wind_vec();
     void set_mtx(){++matrices;}
     void procWait_init(){mFunc.f=1;}
     void posMoveF(){
@@ -233,18 +262,24 @@ struct daBomb_c:fopAc_ac_c {
         if(walls && current.pos.z>=5){current.pos.z=5;mAcch.m_flags=0x10;}
         if(current.pos.y<0){mAcch.m_flags=0x80;current.pos.y=0;}
     }
-    bool checkExplode(){return --mRestTime==0;}
-    bool checkExplodeBg(){return false;}
-    bool waitState_cannon(){std::abort();}
+    int flySounds=0;
+    bool cheap=false;
+    bool checkExplodeCc(){return mType==2 && mRestTime>0 && checkExplodeCc_cannon();}
+    bool checkExplode();
+    bool checkExplodeBg(){return mType==2 && checkExplodeBg_cannon();}
+    bool waitState_cannon(){++flySounds;return false;}
     void waitState_bomtyu(){std::abort();}
     void bound(float);
     u32 procWait();
     int sample();
 };
-bool chk_attrState(...){return false;}
+bool chk_attrState(const daBomb_c*,u32);
 int bomb_daBomb_c_procCarry_init(...){return 7;}
+bool bomb_daBomb_c_prm_get_cheapEff(daBomb_c* b){return b->cheap;}
 namespace bomb_t60 {
-constexpr unsigned kProcWait=1,kProcCarry=2;
+constexpr unsigned kProcWait=1,kProcCarry=2,kProcExplode=3;
+bool head(daBomb_c*){std::abort();}
+void tail(daBomb_c*,bool){std::abort();}
 bool carried(daBomb_c* b){return b->actor_status&0x102000;}
 #include "throw.inc"
 }
@@ -255,6 +290,7 @@ int daBomb_c::sample(){
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-variable"
 #include "wait.inc"
+#include "hybrid_cannon_flight.h"
 #pragma clang diagnostic pop
 #include "bound.inc"
 void checkBomb(){
@@ -292,6 +328,54 @@ void checkBomb(){
     headActive();b={};b.current.pos.y=8;b.speed.y=-40;
     assert(b.sample() && landings==1 && b.speed.y==13 && b.current.pos.y==0);
     step(true);b.procWait();assert(b.current.pos.y==5 && b.speed.y==11 && landings==1);
+}
+void checkPlayerCannon(){
+    for(bool late : {false,true}) {
+        daBomb_c b;
+        b.procWait_init(); b.mType=2; b.current.pos.y=1000;
+        b.mWindVec.x=16; float wind=16;
+        b.speedF=110; b.speed.y=12; b.gravity=-2.5f; b.mNoGravityTime=8;
+        step(late);
+        b.cheap=true; bomb_t60::launch(&b); assert(!bomb_t60::flight(&b));
+        b.cheap=false; pass=0; bomb_t60::launch(&b); assert(!bomb_t60::flight(&b));
+        pass=1; bomb_t60::launch(&b);
+        assert(b.sample() && b.current.pos.z==0 && !b.flySounds);
+        for(int i=1;i<=32;++i){
+            step(late != bool(i&1));
+            if(!closing) ++l_counter.mValue;
+            assert(b.execute() && dt==.5f);
+            if(i&1) wind*=.95f;
+            hybridCheck("cannon-wind",b.mWindVec.x==wind,
+                "launch=%d step=%d actual=%f expected=%f",late,i,b.mWindVec.x,wind);
+            assert(b.mSph.center.z==b.current.pos.z && b.mSph.center.y==b.current.pos.y+30);
+            double t=i*.5, g=std::max(0.,t-8);
+            hybridCheck("cannon-flight",b.current.pos.z==110*t &&
+                b.current.pos.y==1000+12*t-1.25*g*(g+1) && b.speed.y==12-2.5*g &&
+                b.mNoGravityTime==std::max(0,8-i/2) && b.mRestTime==20 && b.flySounds==i/2,
+                "launch=%d step=%d pos=%f,%f vy=%f delay=%d",late,i,
+                b.current.pos.z,b.current.pos.y,b.speed.y,b.mNoGravityTime);
+            assert(b.sample()); // a duplicate visit cannot spend a step
+        }
+        step(!late); b.mSph.co=true;
+        assert(b.execute() && b.mFunc.f==3 && b.current.pos.z==1760);
+        bomb_t60::forgetShot(&b); assert(!bomb_t60::flight(&b));
+    }
+    checkCannonImpacts();
+    // An incoming gust replaces stale wind on either actor step.
+    for(int age:{1,2}){
+        daBomb_c b;
+        b.procWait_init(); b.mType=2; b.current.pos.y=100; b.speedF=110;
+        step(true); bomb_t60::launch(&b);
+        for(int i=1;i<=3;++i){
+            step(!(i&1)); if(!closing) ++l_counter.mValue;
+            b.mSph.hit=i==age; b.mSph.source.mAtType=0x200000;
+            b.injectedWind.x=20;
+            assert(b.execute());
+            hybridCheck("cannon-wind",b.mWindVec.x==(i<age ? 0 : i==3 ? 19 : 20),
+                        "gust=%d step=%d wind=%f",age,i,b.mWindVec.x);
+        }
+        bomb_t60::forgetShot(&b);
+    }
 }
 void clocks(){
     fopAc_ac_c a;
@@ -816,7 +900,7 @@ void checkCrest(){
 }
 int main(){
     checkCrest();checkPieces();gohdan::check();checkBdkHits();checkBdkCommit();checkBdkTiming();
-    checkFlight();checkBomb();clocks();
+    checkFlight();checkBomb();checkPlayerCannon();clocks();
     if(hybridResults())return 1;
     std::puts("Tower behavior passed");
 }

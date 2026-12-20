@@ -8,8 +8,9 @@ same save and settings file as True 120.
 **F1 → Controls → Camera → Direct right-stick camera** defaults on in
 Hybrid. It bypasses the two horizontal turn filters. Hybrid remembers its
 own switch (`fork.hybridDirectCamera`), while other modes keep the mod
-profile's choice. Camera speed is shared. Aiming and gyro keep their own
-controls.
+profile's choice. Camera speed is shared. [Controller gyro](controller-gyro.md)
+has separate precision and zoom sensitivity switches for the telescope and
+Picto Box. Both start off.
 
 ## What counts as correct
 
@@ -94,6 +95,28 @@ These paths run in Hybrid gameplay. [Offline checks](../../tests/hybrid_actor_va
 - Turn while walking, brake during a stride, tap lock-on and queue a cut near recovery. Compare distance, attack timing and the target's response. The draw history accepts a midpoint only when the settled automatic camera reports a checked view. Verify a pillar crossing and a switch from lock-on to manual aim.
 - Steer in changing wind, switch sails and jump across a crest. A continuous wind ramp must produce the same boat speed and distance in either actor order. A new wind command can alter only the remaining travel. Check for a single landing impulse and splash.
 
+### Deku Leaf gust
+
+The Forbidden Woods crash occurred while drawing Link's gust (`YUCHW00`).
+A swing can make the gust visible before the first full travel update binds
+its animation. Each visible draw now binds the current Link's pose before
+J3D reads the shared model's root. Drawing never advances the animation,
+gust timer or collision. This applies in every mode.
+
+`tests/hybrid_rope_lifts.ps1` exercises the draw and binding with stale,
+missing and current animation data. In play, change rooms and blow at a
+spinner immediately, then repeat with a flying enemy nearby. Check for
+one gust per swing and normal platform movement. The Forbidden Woods
+crash retest passed on the December 20 build.
+
+### Sailing visuals
+
+- **Wind arrow.** Hybrid schedules `WIND_ARROW` (0x16) with the ship at 60 Hz. The arrow reads the live ship position and heading, then points along the wind. Both models use the same display time. The old frame-end anchor cache remains exclusive to legacy modes. Changing the wind, dismounting or an event can hide the arrow. Its first visible pose starts fresh after a gap.
+- **Sail.** The King of Red Lions rebuilds the sail shape and both sets of lighting normals at 60 Hz. Each step reads the current wind, heading and amount of cloth unfurled. The renderer blends between these poses once. Opening, flutter and Swift Sail changes keep their original pacing. See [sail timing](hfr-sky-sea.md#king-of-red-lions-sail).
+- **Seagulls and other actors.** The [shared animation fix](hybrid-valoo.md) excludes repeated poses from interpolation when the actor reports a picture-only update. Genuine intermediate poses still count. AI and animation events keep their existing clocks.
+
+At 120 fps, turn through a gust and cross a wave crest. Watch the arrow's distance to the stern, the sail edge against the mast, and gull wingbeats against the sky. Repeat at a fractional cap such as 144 fps. Furl and reopen the sail, change the wind, dismount and reboard. Test a Hyoi Pear takeover and release.
+
 ### Known behavior: forward thrusts
 
 A targeted forward stab can outlast a Bokoblin's or Moblin's damage
@@ -121,6 +144,17 @@ own durations. Other enemies handle protection separately.
 
 All three have offline regression tests. The reported scenes still need live confirmation.
 
+### Dragon Roost Cavern
+
+The player confirmed all four fixes in Hybrid. The offline tests use the dungeon's actor parameters and controlled engine inputs. Keep these scenarios for future playtests.
+
+| Room | Change | Playtest |
+| --- | --- | --- |
+| Main shaft, room 2 | On the last rope cut, the cage used to read the geyser early while still hanging. It now accepts the command in actor order and retains physical rider updates through the drop. | Ride through the drop and first eruption. Watch for a missed lift or damage on the deck. |
+| Magtail plates, rooms 12 and 16 | Magtail checks the floor at its feet then restores its center. Hybrid now compares the same height on consecutive pressure samples. | Leave a curled Magtail on the plate, lift it off and replace it. Verify the key gate and release. |
+| Fairy pots, room 10 | An accepted bottle catch consumes the fairy even when body collision or escape becomes due. Earlier body contact can still heal Link. Catch range and swing timing are unchanged. | Try both pots with an empty bottle. Confirm one reward per fairy. Walk into one without swinging as a control. |
+| Gohma, `M_DragB` | Gohma waits for the boss shutter script before requesting its intro. See [event ordering](boss-forest.md). | Enter with the stick centered. Check door closure, intro, camera release and immediate movement. Repeat after the intro has been seen. |
+
 ## Gameplay clock and contact coverage
 
 ### Interruptions
@@ -141,6 +175,37 @@ Keep per-step registrations tied to the actual collision pass. Remember accepted
 | NPCs and puzzles | Follow Manny to a stop, walk Medli onto a moving deck, and crowd two walking ChuChus. Cross a blade trap briefly, land off-centre on a lava slab and cancel a pending event with a switch. |
 
 These checks still need live confirmation. See the [offline cases](../../tests/hybrid_actor_validation.md#gameplay-clock-and-contact-boundaries).
+
+## Two-step checks
+
+These changes apply to Hybrid gameplay. A closing step finishes the original
+interval. A display-only pass must never consume an input, hit or event.
+
+| Area | What changed | Regression check |
+| --- | --- | --- |
+| Link | Late turns finish on the intended slope. Auto-jumps keep their original speed goal, including after a ceiling brush. Swimming can restart immediately unless Link should leave the water. | Turn uphill, jump under a low ceiling, release and press forward near shore. Check distance, height and exit priority. |
+| Controls | Repeated reads share a tap and its menu mapping through a cap change. Cannon mouse movement uses the step duration before clamping. Fire creates the bomb immediately from that step’s muzzle. Ammo, sound and camera lock follow the same successful shot. Reload takes 60 active steps from either phase. | Press a remapped button while opening a menu. Switch between mouse and stick. Fire on either half, hold fire and try an empty bag. |
+| Enemies | Moblin spear guards track both poses. A block by a Moblin or Bokoblin no longer discards an independent body hit. Elevated wall holds and Mothula protection count from the actual impact phase. Phantom Ganon's orb uses consistent steering geometry. | Block and strike from another source. Check same-swing protection, hit stop, release beside a wall and orb returns at the steering boundary. |
+| Boarding | Ship tilt survives boss-warp resets. Terry's raft retains distance and path progress on stops and checks rider, hammer and weapon contacts at the live pose. Leaf lifts distinguish boarding from staying aboard. | Board, dismount, approach a moving shop, then hit it near the edge. Check stopping and restarting without rollback. |
+| Entry | The Hyrule ship portal and one-shot cylinders retain brief crossings. Warp pots retain a valid first landing. Script orders, retries and deletion remain single transactions. | Cross and exit quickly, graze the boundary, change rooms and re-enter. Check held switches still require occupancy. |
+| Light | Weather tests the clipped Mirror Shield or Medli beam against each moving particle halfway along its path. Only the remaining motion changes on a hit. Wind, fade and the regular collision check still run once. | Sweep past drifting poison, clip behind a wall and hold steady. Check one clearing interval. Room mirrors alone must not clear poison. |
+
+The player cannonball starts at the muzzle. Each later simulation step
+moves it and checks terrain and contact. Gravity starts after the original
+eight frames of straight flight. Its clock starts at launch, so an opening
+shot cannot gain a full frame of travel by the closing step. Legacy True
+keeps its original launch gate. Enemy cannons keep their original cheap-effect projectile path.
+
+The dispatch test counts 60 actor calls per simulated second for 13 relevant
+profiles and 30 when each conversion is disabled. Actor fixtures separately
+check the work inside those calls. Scripted event orders, leaf-lift wobble
+and the weather update still run once per original interval. They consume
+intermediate crossings, boarding or beam samples. Check them for missed or
+duplicate responses, especially when a room or event changes between steps.
+
+Run `tools/fork/hybrid-check.ps1` for the offline checks. Synthetic actors,
+collision services and mapped inputs cannot establish live feel, scene
+placement or hardware behavior. See the [game-side review register](../../decomp/docs/hybrid-review.md).
 
 ## Remaining original-rate work
 

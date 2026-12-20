@@ -19,10 +19,21 @@ try {
     # Emulate source glue guest locals for the two matrix operands.
     (Export-ActorFunction bgn3 'void pos_move') -replace 'cXyz (v|out);','gabi::Local<cXyz> tmp_$1; auto& $1=*tmp_$1;' | Set-Content "$out/snake.inc"
     Export-ActorFunction bgn_action 'static inline void body_attack' | Set-Content "$out/puppet.inc"
+    # Use the HD angle lookup and the original signed, capped turn.
+    $math = Get-Content decomp/wwhd_src/SSystem/SComponent/c_math.cpp -Raw
+    $lib = Get-Content decomp/wwhd_src/SSystem/SComponent/c_lib.cpp -Raw
+    & {
+        [regex]::Match($math,'(?ms)^static u16 atntable.*?^\};').Value
+        [regex]::Match($math,'(?ms)^u16 U_GetAtanTable\(.*?^s16 cM_atan2s\(.*?^\}').Value
+        [regex]::Match($lib,'(?m)^s32 divideSignedPPC_t60\(.*$').Value
+        [regex]::Match($lib,'(?ms)^s16 t60AngleS2Full\(.*?^\}').Value
+    } | Set-Content "$out/angles.inc"
     & {
         Export-ActorFunction fgmahou 'static inline f32 target_dist'
         Export-ActorFunction fgmahou 'static inline void aim_at_target'
         Export-ActorFunction fgmahou 'static inline void move'
+        # Keep the execute guard, timers, movement, deletion and eye position.
+        (Export-ActorFunction fgmahou 'BOOL daFgmahou_Execute') -replace '(?ms)^    mDoExt_baseAnm_play\(.*?(?=^    i_this->eyePos.copy)', ''
     } | Set-Content "$out/volley.inc"
     foreach ($case in 'ATT','SPIDER','SNAKE','SHOT','PUPPET','RECOIL') {
         & $Compiler -std=c++20 -static -O2 -UNDEBUG -ffp-contract=off -DGABI_GAME_BUILD=1 -DGABI_T60=1 "-DTEST_$case" "-I$out" -Iruntime/include -isystem decomp/wwhd_src/include -isystem decomp/tools/verify/include tests/hybrid_phantom_physics.cpp -o "$out/$case.exe"

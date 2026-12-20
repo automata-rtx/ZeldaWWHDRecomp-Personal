@@ -13,6 +13,9 @@
 #include <cmath>
 #include <cstdio>
 #ifdef _WIN32
+#include "motion/motion.h"
+#include "fork/scope_aim.h"
+#include "fork/scope_settings.h"
 #include <windows.h>
 #else
 #include <sys/mman.h>
@@ -43,7 +46,7 @@ bool aim_left_stick(){return aim_left;}
 void play_context_want(bool){} playctx::PlayContext play_context(){return ctx;}
 }
 namespace motion {
-void set_aiming(bool on){aiming=on;} bool mouse_drives_gyro(){return gyro_mouse&&aiming&&!look;}
+void set_aiming(bool on){::aiming=on;} bool mouse_drives_gyro(){return gyro_mouse&&::aiming&&!look;}
 void set_mouse_look(bool on){look=on;}  // as motion.cpp: the mouse camera aims itself, the mouse source waits
 void mouse_motion(float,float){}  // the WWHD_TEST_MOUSE test aid (camera.cpp); not under test
 }
@@ -65,7 +68,7 @@ void f_0240EBB0_orig(Cpu*){}
 float next_mode_value=-1,next_mode_y=-1;  // the stick nextMode saw (the wheel's wake)
 uint32_t next_mode_result=12;  // the mode nextMode returns
 void f_024FA9C8_orig(Cpu* c){next_mode_value=(float)ldf32(c->r[3]+0x178);next_mode_y=(float)ldf32(c->r[3]+0x174);c->r[3]=next_mode_result;}
-void f_0250D4E8_orig(Cpu*){} void f_0250FDC8_orig(Cpu*){} void f_025071FC_orig(Cpu*){}
+void f_0250D4E8_orig(Cpu*){} void f_0250FDC8_orig(Cpu*){}
 void hook_0240EBB0(Cpu*); void hook_025071FC(Cpu*); void hook_024FA9C8(Cpu*); void hook_0250FDC8(Cpu*);
 void site_02506CEC(Cpu*); void site_02508380(Cpu*); void site_025083C4(Cpu*);
 void site_0251053C(Cpu*); void site_02510DEC(Cpu*); void site_02510448(Cpu*);
@@ -87,6 +90,20 @@ static bool close(float a,float b){return std::fabs(a-b)<.00001f;}
 static input::PadState sample(float dx,float dy,input::PadState pad={}){
     ++clock_step;mods::mouse_add(dx,dy);mods::filter_pad(pad);return pad;
 }
+#ifdef _WIN32
+#include "fork/scope_hook_test.h"
+bool motion::precision_vpad(Aim& out,uint64_t* serial){
+    ++scope_test::reads;
+    if(serial) *serial=scope_test::serial;
+    out=scope_test::sample;
+    return scope_test::available;
+}
+extern "C" void f_025071FC_orig(Cpu* c){
+    if(c->r[3]==scope_test::cam) scope_test::subject(c);
+}
+#else
+extern "C" void f_025071FC_orig(Cpu*){}
+#endif
 int main(){
     map(kLinkBase,0x10000);
     map(0x10040000,0x10000);  // the camera styles (subject style 0 here: no flags)
@@ -439,4 +456,7 @@ int main(){
     puts("Wheel zoom: Distance only: the radius target alone, the stick's f28 untouched, smoothing, both stick choices, true 60 PASS");
     puts("First-person mouse look: degrees per view, once per step, ease, inversion, stale movement, mouse camera off PASS");
     puts("First-person mouse look: later reads of a step keep their movement, First-person sensitivity, 1 degree per point PASS");
+#ifdef _WIN32
+    scope_test::run();
+#endif
 }

@@ -16,4 +16,6 @@ The parent owns scheduling, presentation and scenario checks. For game-side work
 
 ## Workspace
 
+The playtested baseline is `main` in both forks. Develop on `pre-release` with `decomp` on `fork/pre-release`. Publish the game commit before updating the parent pin. Update the existing [desktop dev build](docs/fork/build.md) at `F:/DevelopmentProjects/WWHD-upstream`. Leave the previous installation in `WWHD-dev` untouched.
+
 Keep fork changes small and easy to merge. Update the relevant fork notes. Use offline tests. Get explicit permission before any game run, including hidden or scripted runs. Keep one dev installation, reuse its caches and never copy the game archive.
