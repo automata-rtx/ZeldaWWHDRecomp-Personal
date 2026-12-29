@@ -37,8 +37,7 @@
 #
 # Development builds: "Run workflow" on devel with devel_build checked publishes the same artifacts
 # as the rolling pre-release "devel-build" (replaced each time, never marked latest, no VirusTotal scan to
-# save the API quota). The nightly schedule runs on the default branch and only starts such a run
-# when devel has moved since the current "devel-build" pre-release (so it works once this file is on main).
+# save the API quota). This fork has no devel branch, so the nightly trigger is disabled.
 #
 # Toolchains: tools/installer/toolchains.json pins the exact compilers. The Windows and Linux
 # runtimes are built with the same pinned llvm-mingw / zig the installer downloads for players,
@@ -48,8 +47,6 @@ name: release
 on:
   push:
     tags: ["v*"]
-  schedule:
-    - cron: "23 2 * * *"   # nightly development build, only when devel changed
   workflow_dispatch:
     inputs:
       dry_run:
