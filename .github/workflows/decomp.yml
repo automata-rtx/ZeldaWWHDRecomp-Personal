@@ -6,17 +6,10 @@
 name: decomp
 
 on:
-  push:
-    branches: ["**"]   # not on tag pushes
-    # Markdown-only pushes (changelog, README, docs) start no build; docs/mod-editor.md is read by a test
-    paths:
-      - "**"
-      - "!**.md"
-      - "docs/mod-editor.md"
   pull_request:
   workflow_dispatch:
 
-# One run per branch: a newer push replaces a run still waiting (the checks only need the latest commit)
+# Keep only the latest check for each ref.
 concurrency:
   group: decomp-${{ github.ref }}
   cancel-in-progress: true

@@ -13,13 +13,7 @@
 name: android
 
 on:
-  push:
-    branches: ["**"]   # not on tag pushes: a release tag points at a commit CI already tested
-    # Markdown-only pushes (changelog, README, docs) start no build; docs/mod-editor.md is read by a test
-    paths:
-      - "**"
-      - "!**.md"
-      - "docs/mod-editor.md"
+  workflow_dispatch:
   pull_request:
 
 permissions:

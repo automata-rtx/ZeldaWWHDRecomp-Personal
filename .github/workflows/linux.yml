@@ -4,17 +4,10 @@
 name: linux
 
 on:
-  push:
-    branches: ["**"]   # not on tag pushes: a release tag points at a commit CI already tested
-    # Markdown-only pushes (changelog, README, docs) start no build; docs/mod-editor.md is read by a test
-    paths:
-      - "**"
-      - "!**.md"
-      - "docs/mod-editor.md"
+  workflow_dispatch:
   pull_request:
 
-# A new push to a pull request cancels its older run; pushes to branches (devel's saves the compiler cache)
-# always finish.
+# A new pull request check cancels the previous run. Manual builds finish.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -59,8 +52,7 @@ jobs:
           cmake --build sdl3-build -j 8
           cmake --install sdl3-build
 
-      # Compiled objects from earlier runs: this branch's newest, else devel's (a pull request reads its base
-      # branch's caches). Only pushes to devel and main save one (below), so pull requests cannot evict them.
+      # Only manual builds on main and devel save the compiler cache.
       - name: Restore compiler cache
         uses: actions/cache/restore@v5
         with:
@@ -82,7 +74,7 @@ jobs:
           ccache --show-stats
 
       - name: Save compiler cache
-        if: always() && github.event_name == 'push' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
+        if: always() && github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/devel' || github.ref == 'refs/heads/main')
         uses: actions/cache/save@v5
         with:
           path: .ccache

@@ -16,6 +16,9 @@ parent `4ac6ef35` with game code `86416d8`.
 
 ## What to preserve on the next merge
 
+- Keep nightly schedules and branch-push builds disabled. Use **Actions → Run workflow**
+  for manual builds. Pull requests still run checks, including after updates.
+  Only `v*` tag pushes trigger the release workflow automatically.
 - Build Vulkan's uniform plan **after** character lighting extends the block.
   Upload the two extra vectors on both packing paths. Check lighting mode
   before a shader cache hit or alias. Keep AO before snapshot lookup and

@@ -4,20 +4,7 @@
 name: android-gamepad
 
 on:
-  push:
-    branches: ["**"]
-    paths:
-      - "android-gamepad/**"
-      - "android/app/src/main/java/org/wwhdrecomp/wwhd/TouchLayout.java"
-      - "android/app/src/main/java/org/wwhdrecomp/wwhd/TouchPresets.java"
-      - "android/app/src/main/java/org/wwhdrecomp/wwhd/TouchStick.java"
-      - "tools/android/TouchLayoutTest.java"
-      - "tools/android/TouchPresetsTest.java"
-      - "tools/android/TouchStickTest.java"
-      - "runtime/src/remote_pad/protocol.h"
-      - "runtime/src/remote_pad/protocol.cpp"
-      - "ios/WWHDGamePadTests/ProtocolTests.swift"
-      - ".github/workflows/android-gamepad.yml"
+  workflow_dispatch:
   pull_request:
     paths:
       - "android-gamepad/**"
